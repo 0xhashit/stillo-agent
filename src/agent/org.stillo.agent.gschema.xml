@@ -75,8 +75,8 @@
       <summary>Bring the overlay back when the agent needs an approval</summary>
     </key>
     <key name="hide-on-focus-loss" type="b">
-      <default>false</default>
-      <summary>Hide the overlay when another window takes focus (Xorg)</summary>
+      <default>true</default>
+      <summary>Close the double-Shift overlay when another window takes the focus</summary>
     </key>
     <key name="animations" type="b">
       <default>true</default>

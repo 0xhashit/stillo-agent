@@ -149,6 +149,7 @@ struct AgentRun {
 
 void run_send(Conversation *c, const char *text, JsonArray *images);
 void run_stop(Conversation *c);
+gboolean run_rewind(Conversation *c, guint index, const char *text);
 gboolean run_busy(Conversation *c);
 void run_approval_answer(const char *approval_id, const char *decision, const char *pattern);
 AgentRun *run_lookup(const char *run_id);
@@ -193,6 +194,8 @@ void input_trust(const char *conv, const char *app);
 void ui_send(JsonObject *event); /* takes ownership */
 void ui_event(const char *type, const char *first_member, ...) G_GNUC_NULL_TERMINATED; /* string members */
 void ui_show(void);
+/* A desktop notification when a reply finished while the agent was hidden; clicking it opens that chat. */
+void ui_notify_done(Conversation *c, const char *error);
 /* wlinput.c: desktop control through Stillo's compositor (stillo-agent-input-v1). */
 gboolean wl_input_available(void);
 char *wl_input_focused_app(void);

@@ -107,6 +107,7 @@ static void run_end(AgentRun *run, const char *error) {
         return;
     }
     store_save_conversation(run->conv);
+    if (!ui_visible() && !g_cancellable_is_cancelled(run->cancel)) ui_notify_done(run->conv, error);
     if (roots) g_hash_table_remove(roots, run->conv->id);
     ui_refresh_index();
     run_free(run);
@@ -405,6 +406,37 @@ void run_send(Conversation *c, const char *text, JsonArray *images) {
     g_hash_table_insert(roots, c->id, run);
     ui_refresh_index();
     start_turn(run);
+}
+
+/* Sends the person's message at index again, or new text in its place, after removing it and everything after
+ * it (Try again, and Edit). Its pictures stay. */
+gboolean run_rewind(Conversation *c, guint index, const char *text) {
+    if (!c || run_busy(c) || index >= json_array_get_length(c->messages)) return FALSE;
+    JsonObject *m = json_array_get_object_element(c->messages, index);
+    if (g_strcmp0(aj_str(m, "role"), "user") != 0) return FALSE;
+    JsonArray *content = aj_arr(m, "content");
+    JsonArray *images = json_array_new();
+    GString *old = g_string_new(NULL);
+    if (!content && aj_str(m, "content")) g_string_append(old, aj_str(m, "content"));
+    for (guint i = 0; content && i < json_array_get_length(content); i++) {
+        JsonObject *b = json_array_get_object_element(content, i);
+        if (g_strcmp0(aj_str(b, "type"), "image") == 0) json_array_add_object_element(images, json_object_ref(b));
+        else if (g_strcmp0(aj_str(b, "type"), "text") == 0 && aj_str(b, "text")) {
+            if (old->len) g_string_append_c(old, '\n');
+            g_string_append(old, aj_str(b, "text"));
+        } else if (g_strcmp0(aj_str(b, "type"), "tool_result") == 0) {
+            json_array_unref(images);
+            g_string_free(old, TRUE);
+            return FALSE;
+        }
+    }
+    char *again = g_strdup(text && *text ? text : old->str);
+    g_string_free(old, TRUE);
+    while (json_array_get_length(c->messages) > index) json_array_remove_element(c->messages, json_array_get_length(c->messages) - 1);
+    run_send(c, again, images);
+    g_free(again);
+    json_array_unref(images);
+    return TRUE;
 }
 
 void run_stop(Conversation *c) {

@@ -36,6 +36,9 @@ const ICONS = {
   chev: '<path d="m9 5 7 7-7 7"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   alert: '<path d="M12 3.5 2.5 20h19L12 3.5Z"/><path d="M12 10v4.5M12 17.2v.3"/>',
+  retry: '<path d="M4 12a8 8 0 0 1 14-5.3L20 9"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 0 1-14 5.3L4 15"/><path d="M4 20v-5h5"/>',
+  pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="M13.5 6.5l4 4"/>',
+  down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
   more: '<circle cx="6" cy="12" r="1.3" fill="black"/><circle cx="12" cy="12" r="1.3" fill="black"/><circle cx="18" cy="12" r="1.3" fill="black"/>',
   terminal: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15H17"/>',
@@ -124,15 +127,46 @@ function clip(s, n) { s = String(s || "").replace(/\s+/g, " ").trim(); return s.
 function applyTheme(e) {
   document.documentElement.dataset.theme = e.dark ? "dark" : "light";
   document.body.classList.toggle("layer", !!e.layer);
+  if (e.mode) setMode(e.mode);
   document.body.classList.toggle("reduce-motion", !!e.reduce_motion);
   if (e.font) document.documentElement.style.setProperty("--font", '"' + e.font.replace(/"/g, "") + '", "Inter", system-ui, sans-serif');
 }
 
-function shown() {
+function setMode(mode) {
+  S.mode = mode;
+  document.body.classList.toggle("app", mode === "app");
+  $("open-window").hidden = mode === "app";
+  $("close").title = mode === "app" ? "Close" : "Close (Esc)";
+}
+
+/* A quick question after a break starts fresh: the overlay opens on a new chat when the last one sat idle
+ * for a quarter of an hour. The app window keeps its chat. */
+const FRESH_AFTER_MS = 15 * 60 * 1000;
+
+function shown(e) {
+  if (e && e.mode) setMode(e.mode);
+  const idleChat = S.conv && !S.busy[S.conv.id] && !Object.values(S.approvals).some((a) => a.conv === S.conv.id);
+  if (S.mode !== "app" && S.hiddenAt && Date.now() - S.hiddenAt > FRESH_AFTER_MS && idleChat && !$("input").value.trim())
+    newChat(null);
+  S.hiddenAt = 0;
   document.body.classList.add("shown");
   requestAnimationFrame(() => {
     if ($("sheet-layer").hidden) $("input").focus();
+    sendPanelRect();
   });
+}
+
+/* As the overlay, only the panel takes clicks; a click beside it goes to the window there and closes the
+ * overlay. While a sheet or menu covers everything, the whole surface takes clicks. */
+let rectTimer = 0;
+function sendPanelRect() {
+  if (!document.body.classList.contains("layer")) return;
+  clearTimeout(rectTimer);
+  rectTimer = setTimeout(() => {
+    if (!$("sheet-layer").hidden || !$("menu").hidden) { post({ type: "panel_rect", width: 0, height: 0 }); return; }
+    const r = $("panel").getBoundingClientRect();
+    post({ type: "panel_rect", x: Math.floor(r.left), y: Math.floor(r.top), width: Math.ceil(r.width), height: Math.ceil(r.height) });
+  }, 30);
 }
 
 /* ------------------------------------------------------------------ sidebar */
@@ -200,7 +234,7 @@ function renderSidebar() {
   if (!loose.length) chats.append(el("div", "empty-note", S.search ? "No matching chats" : "No chats yet"));
 }
 
-function closeMenu() { $("menu").hidden = true; $("menu").replaceChildren(); }
+function closeMenu() { $("menu").hidden = true; $("menu").replaceChildren(); sendPanelRect(); }
 function showMenu(items, at) {
   const m = $("menu");
   m.replaceChildren();
@@ -279,9 +313,10 @@ function projectSheet(p) {
   $("project-instructions").value = p ? p.instructions : "";
   $("project-delete").hidden = !p;
   $("sheet-layer").hidden = false;
+  sendPanelRect();
   $("project-name").focus();
 }
-function closeSheet() { $("sheet-layer").hidden = true; $("input").focus(); }
+function closeSheet() { $("sheet-layer").hidden = true; $("input").focus(); sendPanelRect(); }
 
 /* ------------------------------------------------------------------ header, model picker, setup */
 
@@ -468,6 +503,7 @@ function subagentCard(id, sa) {
   card.dataset.run = id;
   const head = el("div", "sa-head");
   const status = sa.status || "running";
+  card.dataset.status = status;
   head.append(status === "running" ? el("span", "icon state") : icon(status === "done" ? "check" : "close"),
               el("span", "label", sa.title || "Sub-agent"),
               el("span", "sa-status " + status, status === "running" ? "Working" : status === "done" ? "Done" : "Stopped"));
@@ -494,38 +530,84 @@ function subagentCard(id, sa) {
   return card;
 }
 
-function userMessage(m) {
+function userMessage(m, index, editable) {
   const blocks = blocksOf(m.content);
   const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
   const images = blocks.filter((b) => b.type === "image" && b.source && b.source.data);
   if (!text.trim() && !images.length) return null;
   const wrap = el("div", "msg user");
+  wrap.dataset.index = index;
   if (images.length) {
     const row = el("div", "bubble-images");
     for (const b of images) { const img = el("img"); img.src = "data:" + (b.source.media_type || "image/png") + ";base64," + b.source.data; row.append(img); }
     wrap.append(row);
   }
   if (text.trim()) wrap.append(el("div", "bubble", text));
-  wrap.append(actions(text));
+  const row = actions(text);
+  if (editable && text.trim()) {
+    row.append(actionButton("pencil", "Edit", () => editMessage(wrap, index, text)));
+  }
+  wrap.append(row);
   return wrap;
 }
 
-function actions(text) {
+function actionButton(name, title, fn) {
+  const b = el("button");
+  b.title = title;
+  b.append(icon(name));
+  b.addEventListener("click", fn);
+  return b;
+}
+
+function actions(text, retryIndex) {
   const row = el("div", "msg-actions");
-  const copy = el("button");
-  copy.title = "Copy";
-  copy.append(icon("copy"));
-  copy.addEventListener("click", () => { post({ type: "copy", text }); toast("Copied"); });
-  row.append(copy);
+  row.append(actionButton("copy", "Copy", () => { post({ type: "copy", text }); toast("Copied"); }));
+  if (retryIndex !== undefined) row.append(actionButton("retry", "Try again", () => rewind(retryIndex, null)));
   return row;
+}
+
+function idle() { return S.conv && !S.busy[S.conv.id]; }
+
+/* Sends a message again from the given point, after removing everything from there on. */
+function rewind(index, text) {
+  if (!idle()) return;
+  post({ type: "rewind", conv: S.conv.id, index, text });
+}
+
+function editMessage(wrap, index, text) {
+  const box = el("div", "edit-box");
+  const area = el("textarea");
+  area.value = text;
+  area.rows = Math.min(10, text.split("\n").length + 1);
+  const row = el("div", "edit-row");
+  const cancel = el("button", "text-button", "Cancel");
+  const save = el("button", "primary", "Send");
+  row.append(cancel, save);
+  box.append(area, row);
+  const old = Array.from(wrap.children);
+  wrap.replaceChildren(box);
+  area.focus();
+  area.setSelectionRange(area.value.length, area.value.length);
+  const restore = () => { wrap.replaceChildren(...old); $("input").focus(); };
+  cancel.addEventListener("click", restore);
+  const go = () => { if (area.value.trim()) rewind(index, area.value.trim()); };
+  save.addEventListener("click", go);
+  area.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); go(); }
+    else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); restore(); }
+  });
 }
 
 // One assistant "response" spans every assistant message between two things the person said.
 function renderMessages(root, conv, nested) {
   const results = resultsFor(conv);
-  let response = null, steps = null, text = [];
+  const msgs = conv.messages || [];
+  let lastUser = -1;
+  msgs.forEach((m, i) => { if (m.role === "user" && userText(m) !== null) lastUser = i; });
+  const canEdit = !nested && S.conv === conv && idle();
+  let response = null, steps = null, text = [], responseUser = -1;
   const finish = () => {
-    if (response) response.append(actions(text.join("\n\n")));
+    if (response) response.append(actions(text.join("\n\n"), canEdit && responseUser === lastUser ? lastUser : undefined));
     response = null;
     steps = null;
     text = [];
@@ -538,11 +620,11 @@ function renderMessages(root, conv, nested) {
     if (!steps) { steps = el("div", "steps"); ensure().append(steps); }
     return steps;
   };
-  for (const m of conv.messages || []) {
+  msgs.forEach((m, i) => {
     if (m.role === "user") {
-      const u = userMessage(m);
-      if (u) { finish(); root.append(u); }
-      continue;
+      const u = userMessage(m, i, canEdit && i === lastUser);
+      if (u) { finish(); root.append(u); responseUser = i; }
+      return;
     }
     for (const b of blocksOf(m.content)) {
       if (b.type === "thinking" || b.type === "openai_reasoning") {
@@ -566,8 +648,16 @@ function renderMessages(root, conv, nested) {
         ensure().append(el("div", "notice info", b.text));
       }
     }
-  }
+  });
   finish();
+}
+
+/* A message the person wrote (not tool results): its text, or null. */
+function userText(m) {
+  const blocks = blocksOf(m.content);
+  const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+  const images = blocks.filter((b) => b.type === "image" && b.source && b.source.data);
+  return text.trim() || images.length ? text : null;
 }
 
 function hashStr(s) {
@@ -606,45 +696,94 @@ function scheduleLive() {
   liveFrame = requestAnimationFrame(() => { liveFrame = 0; renderLive(); });
 }
 
+/* The live area is patched in place while text streams: the answer's blocks that did not change keep their
+ * nodes, so nothing restarts its animation, loses its selection or flashes. */
+const liveDom = { msg: null, stepsKey: "", steps: null, prose: null, typing: null, extrasKey: "", extras: null };
+
+function liveReset() {
+  liveDom.msg = liveDom.steps = liveDom.prose = liveDom.typing = liveDom.extras = null;
+  liveDom.stepsKey = liveDom.extrasKey = "";
+  liveDom.extras = el("div");
+  $("live").replaceChildren(liveDom.extras);
+}
+
+function patchProse(host, md) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = Markdown.render(md);
+  const next = Array.from(tpl.content.children);
+  const old = Array.from(host.children);
+  for (let i = 0; i < next.length; i++) {
+    const html = next[i].outerHTML;
+    if (old[i] && old[i]._src === html) continue;
+    next[i]._src = html;
+    if (old[i]) host.replaceChild(next[i], old[i]); else host.append(next[i]);
+    old[i] = next[i];
+  }
+  for (let i = next.length; i < old.length; i++) old[i].remove();
+  for (const c of host.querySelectorAll(".cursor")) c.classList.remove("cursor");
+  let last = host.lastElementChild;
+  while (last && /^(UL|OL|BLOCKQUOTE)$/.test(last.tagName) && last.lastElementChild) last = last.lastElementChild;
+  if (last && !/^(TABLE|PRE|DIV|HR)$/.test(last.tagName)) last.classList.add("cursor");
+}
+
 function renderLive() {
   const pin = nearBottom();
   const box = $("live");
-  box.replaceChildren();
   const id = S.conv && S.conv.id;
   const busy = id && S.busy[id];
   const L = S.live;
+  const pending = Object.values(S.approvals).filter((a) => a.conv === id);
+  if (!liveDom.extras || !box.contains(liveDom.extras)) liveReset();
+
   if (L && (L.thinking || L.text || L.tools.length)) {
-    const m = el("div", "msg assistant");
-    if (L.thinking) {
-      const st = el("div", "steps");
-      const step = stepEl("live-thinking", "brain", el("span", "label", L.text ? "Thought" : "Thinking…"), L.text ? "" : "running",
-                          (body) => body.append(el("div", "thinking-text", L.thinking)));
-      st.append(step);
-      m.append(st);
+    if (liveDom.typing) { liveDom.typing.remove(); liveDom.typing = null; }
+    if (!liveDom.msg) {
+      liveDom.msg = el("div", "msg assistant enter");
+      liveDom.steps = el("div");
+      liveDom.prose = el("div", "prose cursor-host");
+      liveDom.msg.append(liveDom.steps, liveDom.prose);
+      box.prepend(liveDom.msg);
     }
-    if (L.text) {
-      const p = el("div", "prose cursor-host");
-      p.innerHTML = Markdown.render(L.text);
-      const last = p.lastElementChild;
-      if (last) last.classList.add("cursor");
-      m.append(p);
+    const stepsKey = (L.thinking ? (L.text ? "T" : "t") : "") + "|" + L.tools.map((t) => t.id).join(",");
+    if (stepsKey !== liveDom.stepsKey) {
+      liveDom.stepsKey = stepsKey;
+      liveDom.steps.replaceChildren();
+      if (L.thinking) {
+        const st = el("div", "steps");
+        st.append(stepEl("live-thinking", "brain", el("span", "label", L.text ? "Thought" : "Thinking…"), L.text ? "" : "running",
+                         (body) => body.append(el("div", "thinking-text live-thinking-text", L.thinking))));
+        liveDom.steps.append(st);
+      }
+      for (const t of L.tools) {
+        const st = el("div", "steps");
+        const lab = toolLabel(t.name, {}, true);
+        st.append(stepEl("live:" + t.id, lab.icon, el("span", "label", lab.text + "…"), "running", () => {}));
+        liveDom.steps.append(st);
+      }
     }
-    for (const t of L.tools) {
-      const st = el("div", "steps");
-      const lab = toolLabel(t.name, {}, true);
-      st.append(stepEl("live:" + t.id, lab.icon, el("span", "label", lab.text + "…"), "running", () => {}));
-      m.append(st);
-    }
-    box.append(m);
-  } else if (busy && !Object.values(S.approvals).some((a) => a.conv === id)) {
-    const t = el("div", "msg assistant");
-    const dots = el("div", "typing");
-    dots.append(el("span"), el("span"), el("span"));
-    t.append(dots);
-    box.append(t);
+    const thinking = liveDom.steps.querySelector(".live-thinking-text");
+    if (thinking && thinking.textContent !== L.thinking) thinking.textContent = L.thinking;
+    if (L.text) patchProse(liveDom.prose, L.text);
+  } else {
+    if (liveDom.msg) { liveDom.msg.remove(); liveDom.msg = null; liveDom.stepsKey = ""; }
+    const wantTyping = busy && !pending.length;
+    if (wantTyping && !liveDom.typing) {
+      liveDom.typing = el("div", "msg assistant enter");
+      const dots = el("div", "typing");
+      dots.append(el("span"), el("span"), el("span"));
+      liveDom.typing.append(dots);
+      box.prepend(liveDom.typing);
+    } else if (!wantTyping && liveDom.typing) { liveDom.typing.remove(); liveDom.typing = null; }
   }
-  for (const a of Object.values(S.approvals)) if (a.conv === id) box.append(approvalCard(a));
-  for (const n of S.notices || []) if (n.conv === id) box.append(el("div", "notice", n.text));
+
+  const notices = (S.notices || []).filter((n) => n.conv === id);
+  const extrasKey = pending.map((a) => a.id).join(",") + "|" + notices.map((n) => n.text).join("\u0001");
+  if (extrasKey !== liveDom.extrasKey) {
+    liveDom.extrasKey = extrasKey;
+    liveDom.extras.replaceChildren();
+    for (const a of pending) liveDom.extras.append(approvalCard(a));
+    for (const n of notices) liveDom.extras.append(el("div", "notice", n.text));
+  }
   if (pin) toBottom();
 }
 
@@ -824,8 +963,8 @@ function vmKey(ev) {
 function onEvent(e) {
   switch (e.type) {
     case "theme": applyTheme(e); break;
-    case "shown": shown(); break;
-    case "hidden": document.body.classList.remove("shown"); closeMenu(); break;
+    case "shown": shown(e); break;
+    case "hidden": document.body.classList.remove("shown"); closeMenu(); S.hiddenAt = Date.now(); break;
     case "providers": S.providers = e.providers || { providers: [] }; renderModels(); break;
     case "status":
       S.status = e;
@@ -858,7 +997,8 @@ function onEvent(e) {
       if (S.conv) { S.conv = null; S.draftProject = e.project || null; renderThread(); renderModels(); renderSidebar(); }
       break;
     case "user_message":
-      if (S.conv && S.conv.id === e.conv && e.message) { S.conv.messages.push(e.message); S.busy[e.conv] = true; renderThread(); }
+      if (S.conv && S.conv.id === e.conv && e.message) { S.conv.messages.push(e.message); S.busy[e.conv] = true; renderThread();
+        const mine = $("thread").querySelectorAll(".msg.user"); if (mine.length) mine[mine.length - 1].classList.add("enter"); }
       break;
     case "delta": {
       if (!S.conv || S.conv.id !== e.conv) break;
@@ -991,11 +1131,24 @@ function updateDelegate(toolId) {
   else if (cards) step.after(cards);
 }
 
+/* Sub-agent cards update at most once a frame; while one streams, only its preview text changes. */
+const subFrames = new Map();
 function updateSubagent(run) {
+  if (subFrames.has(run)) return;
+  subFrames.set(run, requestAnimationFrame(() => { subFrames.delete(run); updateSubagentNow(run); }));
+}
+
+function updateSubagentNow(run) {
   const card = document.querySelector('.subagent[data-run="' + CSS.escape(run) + '"]');
   const sa = S.conv && S.conv.subagents[run];
-  if (card && sa) card.replaceWith(subagentCard(run, sa));
-  else if (sa) updateDelegate(sa.parent_tool);
+  if (!sa) return;
+  if (!card) { updateDelegate(sa.parent_tool); return; }
+  const preview = card.querySelector(".sa-preview");
+  if (preview && card.dataset.status === (sa.status || "running") && S.subLive[run] !== undefined) {
+    preview.textContent = clip(plainText(S.subLive[run]), 220) || "Starting…";
+    return;
+  }
+  card.replaceWith(subagentCard(run, sa));
 }
 
 window.agentReceive = (e) => {
@@ -1039,6 +1192,30 @@ function wire() {
   $("open-settings").addEventListener("click", () => post({ type: "open_settings" }));
   $("close").addEventListener("click", () => post({ type: "hide" }));
   $("backdrop").addEventListener("mousedown", () => post({ type: "hide" }));
+  $("open-window").addEventListener("click", () => post({ type: "open_window" }));
+  const header = $("header");
+  header.addEventListener("mousedown", (ev) => {
+    if (S.mode === "app" && ev.button === 0 && ev.detail === 1 && !ev.target.closest("button, select, input, a")) post({ type: "move_window" });
+  });
+  header.addEventListener("dblclick", (ev) => {
+    if (S.mode === "app" && !ev.target.closest("button, select, input, a")) post({ type: "maximize_window" });
+  });
+  new ResizeObserver(sendPanelRect).observe($("panel"));
+  $("panel").addEventListener("transitionend", sendPanelRect);
+  window.addEventListener("resize", sendPanelRect);
+  $("scroller").addEventListener("scroll", () => { $("to-bottom").hidden = nearBottom(); }, { passive: true });
+  $("to-bottom").addEventListener("click", () => { $("scroller").scrollTo({ top: $("scroller").scrollHeight, behavior: "smooth" }); });
+  for (const b of document.querySelectorAll("#suggestions button")) {
+    b.addEventListener("click", () => {
+      const input = $("input");
+      if (b.dataset.screen === "1") $("attach-screen").click();
+      input.value = b.dataset.prompt;
+      autosize();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      if (b.dataset.send === "1") send();
+    });
+  }
   $("toggle-sidebar").addEventListener("click", () => document.body.classList.toggle("no-sidebar"));
   $("model").addEventListener("change", (ev) => {
     const v = ev.target.value;
@@ -1132,7 +1309,7 @@ function wire() {
     if (ev.key === "Escape") {
       if (!$("menu").hidden) { closeMenu(); return; }
       if (!$("sheet-layer").hidden) { closeSheet(); return; }
-      post({ type: "hide" });
+      if (S.mode !== "app") post({ type: "hide" });
       return;
     }
     const mod = ev.ctrlKey || ev.metaKey;

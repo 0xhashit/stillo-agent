@@ -2,10 +2,11 @@
 Type=Application
 Name=Stillo Agent
 Comment=Ask the AI agent; it can run commands with your approval and use its own computer
-Exec=stillo-agent --show
+Exec=stillo-agent --window
 Icon=org.stillo.Agent
 Terminal=false
 Categories=Utility;
 Keywords=AI;assistant;chat;agent;Claude;ChatGPT;
 StartupNotify=false
-X-GNOME-UsesNotifications=false
+X-GNOME-UsesNotifications=true
+StartupWMClass=org.stillo.Agent

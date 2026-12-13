@@ -3,6 +3,7 @@
  *
  *   stillo-agent            start in the background (the overlay stays hidden)
  *   stillo-agent --toggle   show or hide the overlay (double Shift runs this)
+ *   stillo-agent --window   open it as an ordinary app window (the app library's launcher)
  *   stillo-agent --show / --hide
  *   stillo-agent --mcp SOCKET RUN TOKEN   the MCP server Claude Code starts (mcp.c) */
 #include "agent.h"
@@ -17,7 +18,13 @@
 int mcp_main(const char *socket, const char *run, const char *token);
 
 static GtkApplication *app;
-static GtkWidget *window;
+static GtkWidget *window;   /* the window that holds the web view now: the overlay or the app window */
+static GtkWidget *overlay;  /* double Shift: a layer surface on Stillo's Wayland session, else a floating window */
+static GtkWidget *app_window;
+typedef enum { MODE_OVERLAY, MODE_APP } Mode;
+static Mode mode = MODE_OVERLAY;
+static gint64 shown_at;      /* when the overlay last appeared, so the focus change of showing it is not a loss */
+static gboolean dialog_open; /* our own folder chooser has the focus */
 static WebKitWebView *view;
 static gboolean page_ready;
 static GPtrArray *queued; /* events sent before the page was ready */
@@ -135,7 +142,8 @@ static void send_theme(void) {
     JsonObject *e = json_object_new();
     json_object_set_string_member(e, "type", "theme");
     json_object_set_boolean_member(e, "dark", dark_theme());
-    json_object_set_boolean_member(e, "layer", layer);
+    json_object_set_boolean_member(e, "layer", layer && mode == MODE_OVERLAY);
+    json_object_set_string_member(e, "mode", mode == MODE_APP ? "app" : "overlay");
     GtkSettings *gs = gtk_settings_get_default();
     char *font = NULL;
     g_object_get(gs, "gtk-font-name", &font, NULL);
@@ -176,28 +184,67 @@ static GdkMonitor *pointer_monitor(void) {
 
 gboolean ui_visible(void) { return window && gtk_widget_get_visible(window); }
 
-void ui_show(void) {
-    if (!window) return;
-#ifdef GDK_WINDOWING_WAYLAND
-    if (layer) {
-        GdkMonitor *m = pointer_monitor();
-        if (m) gtk_layer_set_monitor(GTK_WINDOW(window), m);
+static void build_app_window(void);
+static void set_panel_rect(JsonObject *m);
+
+/* Moves the web view into the window of the mode: one page, one state, two ways to look at it. */
+static void use_mode(Mode m) {
+    if (m == MODE_APP && !app_window) build_app_window();
+    GtkWidget *target = m == MODE_APP ? app_window : overlay;
+    GtkWidget *other = m == MODE_APP ? overlay : app_window;
+    if (other && gtk_widget_get_visible(other)) {
+        if (other == window) ui_event("hidden", NULL, NULL);
+        gtk_widget_hide(other);
     }
-#endif
-    if (!layer) {
-        GdkMonitor *m = pointer_monitor();
-        if (m) {
-            GdkRectangle area;
-            gdk_monitor_get_workarea(m, &area);
-            int w = MIN(1100, area.width - 80), h = MIN(780, area.height - 80);
-            gtk_window_resize(GTK_WINDOW(window), w, h);
-            gtk_window_move(GTK_WINDOW(window), area.x + (area.width - w) / 2, area.y + (area.height - h) / 2);
+    GtkWidget *parent = gtk_widget_get_parent(GTK_WIDGET(view));
+    if (parent != target) {
+        g_object_ref(view);
+        if (parent) gtk_container_remove(GTK_CONTAINER(parent), GTK_WIDGET(view));
+        gtk_container_add(GTK_CONTAINER(target), GTK_WIDGET(view));
+        g_object_unref(view);
+    }
+    window = target;
+    mode = m;
+    if (page_ready) send_theme();
+}
+
+static void present(void) {
+    if (mode == MODE_OVERLAY) {
+#ifdef GDK_WINDOWING_WAYLAND
+        if (layer) {
+            GdkMonitor *m = pointer_monitor();
+            if (m) gtk_layer_set_monitor(GTK_WINDOW(window), m);
         }
+#endif
+        if (!layer) {
+            GdkMonitor *m = pointer_monitor();
+            if (m) {
+                GdkRectangle area;
+                gdk_monitor_get_workarea(m, &area);
+                int w = MIN(1100, area.width - 80), h = MIN(780, area.height - 80);
+                gtk_window_resize(GTK_WINDOW(window), w, h);
+                gtk_window_move(GTK_WINDOW(window), area.x + (area.width - w) / 2, area.y + (area.height - h) / 2);
+            }
+        }
+        shown_at = g_get_monotonic_time();
     }
     gtk_widget_show(window);
     gtk_window_present_with_time(GTK_WINDOW(window), GDK_CURRENT_TIME);
     gtk_widget_grab_focus(GTK_WIDGET(view));
-    ui_event("shown", NULL, NULL);
+    ui_event("shown", "mode", mode == MODE_APP ? "app" : "overlay", NULL);
+}
+
+/* Shows the agent where it is now: the app window when that is open, else the overlay. */
+void ui_show(void) {
+    if (!overlay) return;
+    use_mode(app_window && gtk_widget_get_visible(app_window) ? MODE_APP : MODE_OVERLAY);
+    present();
+}
+
+static void show_app(void) {
+    if (!overlay) return;
+    use_mode(MODE_APP);
+    present();
 }
 
 void ui_hide(void) {
@@ -206,9 +253,37 @@ void ui_hide(void) {
     gtk_widget_hide(window);
 }
 
+static void open_chat_action(GSimpleAction *action, GVariant *param, gpointer data) {
+    (void)action;
+    (void)data;
+    const char *id = g_variant_get_string(param, NULL);
+    if (store_conversation(id)) {
+        g_free(current_conv);
+        current_conv = g_strdup(id);
+        ui_conversation_changed(store_conversation(id));
+    }
+    ui_show();
+}
+
+void ui_notify_done(Conversation *c, const char *error) {
+    if (!c) return;
+    GNotification *n = g_notification_new(error ? "The agent stopped" : "The agent replied");
+    g_notification_set_body(n, error ? error : (c->title ? c->title : "Your chat"));
+    GIcon *icon = g_themed_icon_new("org.stillo.Agent");
+    g_notification_set_icon(n, icon);
+    g_object_unref(icon);
+    g_notification_set_default_action_and_target(n, "app.open-chat", "s", c->id);
+    g_application_send_notification(G_APPLICATION(app), "reply", n);
+    g_object_unref(n);
+}
+
 static void toggle(void) {
-    if (ui_visible()) ui_hide();
-    else ui_show();
+    if (mode == MODE_OVERLAY && ui_visible()) ui_hide();
+    else if (app_window && gtk_widget_get_visible(app_window)) show_app(); /* the open window comes forward */
+    else {
+        use_mode(MODE_OVERLAY);
+        present();
+    }
 }
 
 /* ---------------------------------------------------------------- JS -> C */
@@ -287,6 +362,7 @@ static void vm_input_done(JsonObject *result, const char *error, gpointer data) 
 
 static void folder_chosen(GtkNativeDialog *dialog, int response, gpointer data) {
     (void)data;
+    dialog_open = FALSE;
     if (response == GTK_RESPONSE_ACCEPT) {
         char *path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
         ui_event("folder", "path", path ? path : "", NULL);
@@ -323,6 +399,23 @@ static void handle(JsonObject *m) {
         if (ui_visible()) ui_event("shown", NULL, NULL);
     } else if (g_strcmp0(type, "hide") == 0) {
         ui_hide();
+    } else if (g_strcmp0(type, "panel_rect") == 0) {
+        set_panel_rect(m);
+    } else if (g_strcmp0(type, "open_window") == 0) {
+        show_app();
+    } else if (g_strcmp0(type, "move_window") == 0) {
+        if (mode == MODE_APP && app_window) {
+            GdkSeat *seat = gdk_display_get_default_seat(gdk_display_get_default());
+            GdkDevice *pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
+            int x = 0, y = 0;
+            if (pointer) gdk_device_get_position(pointer, NULL, &x, &y);
+            gtk_window_begin_move_drag(GTK_WINDOW(app_window), 1, x, y, gtk_get_current_event_time());
+        }
+    } else if (g_strcmp0(type, "maximize_window") == 0) {
+        if (mode == MODE_APP && app_window) {
+            if (gtk_window_is_maximized(GTK_WINDOW(app_window))) gtk_window_unmaximize(GTK_WINDOW(app_window));
+            else gtk_window_maximize(GTK_WINDOW(app_window));
+        }
     } else if (g_strcmp0(type, "new_chat") == 0) {
         g_clear_pointer(&current_conv, g_free);
         ui_event("cleared", "project", aj_str(m, "project"), NULL);
@@ -367,6 +460,9 @@ static void handle(JsonObject *m) {
             if (n) json_object_set_object_member(e, "message", aj_object_copy(json_array_get_object_element(c->messages, n - 1)));
             ui_send(e);
         }
+    } else if (g_strcmp0(type, "rewind") == 0) {
+        Conversation *c = conv_for(m, FALSE);
+        if (c && run_rewind(c, (guint)aj_int(m, "index", 0), aj_str(m, "text"))) ui_conversation_changed(c);
     } else if (g_strcmp0(type, "stop") == 0) {
         run_stop(conv_for(m, FALSE));
     } else if (g_strcmp0(type, "approve") == 0) {
@@ -425,6 +521,7 @@ static void handle(JsonObject *m) {
         GtkFileChooserNative *d = gtk_file_chooser_native_new("Project folder", GTK_WINDOW(window),
                                                               GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "Choose", "Cancel");
         g_signal_connect(d, "response", G_CALLBACK(folder_chosen), NULL);
+        dialog_open = TRUE;
         gtk_native_dialog_show(GTK_NATIVE_DIALOG(d));
     } else if (g_strcmp0(type, "search") == 0) {
         GPtrArray *hits = store_search(aj_str(m, "query"));
@@ -592,18 +689,66 @@ static void theme_changed(GSettings *s, const char *key, gpointer data) {
     if (g_strcmp0(key, "color-scheme") == 0 || g_strcmp0(key, "font-name") == 0) send_theme();
 }
 
+/* The overlay goes away when another window gets the focus: a click on a window outside the panel, Alt+Tab,
+ * the dock. Checked a moment later, so focus that moves to the agent's own dialog does not count. */
+static gboolean focus_check(gpointer data) {
+    (void)data;
+    if (mode != MODE_OVERLAY || !ui_visible() || dialog_open) return G_SOURCE_REMOVE;
+    if (gtk_window_is_active(GTK_WINDOW(overlay))) return G_SOURCE_REMOVE;
+    GSettings *s = agent_settings();
+    if (!s || g_settings_get_boolean(s, "hide-on-focus-loss")) ui_hide();
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean focus_out(GtkWidget *w, GdkEvent *e, gpointer data) {
-    (void)w;
     (void)e;
     (void)data;
-    /* As a floating window (Xorg), the overlay goes away when another window is chosen. */
-    GSettings *s = agent_settings();
-    if (!layer && (!s || g_settings_get_boolean(s, "hide-on-focus-loss"))) ui_hide();
+    if (w != overlay || g_get_monotonic_time() - shown_at < 300000) return FALSE;
+    g_timeout_add(150, focus_check, NULL);
     return FALSE;
 }
 
+/* On the layer surface only the panel takes clicks: outside it, they reach the windows underneath. */
+static void set_panel_rect(JsonObject *m) {
+    if (!layer || !overlay || !gtk_widget_get_realized(overlay)) return;
+    cairo_rectangle_int_t r = {(int)aj_int(m, "x", 0), (int)aj_int(m, "y", 0), (int)aj_int(m, "width", 0),
+                               (int)aj_int(m, "height", 0)};
+    cairo_region_t *region = r.width > 0 && r.height > 0 ? cairo_region_create_rectangle(&r) : NULL;
+    gdk_window_input_shape_combine_region(gtk_widget_get_window(overlay), region, 0, 0);
+    if (region) cairo_region_destroy(region);
+}
+
+static gboolean app_window_closed(GtkWidget *w, GdkEvent *e, gpointer data) {
+    (void)e;
+    (void)data;
+    ui_event("hidden", NULL, NULL);
+    gtk_widget_hide(w);
+    return TRUE;
+}
+
+static void build_app_window(void) {
+    app_window = gtk_application_window_new(app);
+    gtk_window_set_title(GTK_WINDOW(app_window), "Stillo Agent");
+    gtk_window_set_icon_name(GTK_WINDOW(app_window), "org.stillo.Agent");
+    /* No title bar of GTK's own: the page's header is the title bar (drag to move, double-click to maximize),
+     * and the window keeps its shadow and resize edges. */
+    GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_name(bar, "agent-titlebar");
+    GtkCssProvider *css = gtk_css_provider_new();
+    gtk_css_provider_load_from_data(css, "#agent-titlebar { min-height: 0; padding: 0; margin: 0; border: 0; "
+                                         "background: none; box-shadow: none; }", -1, NULL);
+    gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(app_window), GTK_STYLE_PROVIDER(css),
+                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(css);
+    gtk_widget_show(bar);
+    gtk_window_set_titlebar(GTK_WINDOW(app_window), bar);
+    gtk_window_set_default_size(GTK_WINDOW(app_window), 1180, 800);
+    gtk_window_set_position(GTK_WINDOW(app_window), GTK_WIN_POS_CENTER);
+    g_signal_connect(app_window, "delete-event", G_CALLBACK(app_window_closed), NULL);
+}
+
 static void build_window(void) {
-    window = gtk_application_window_new(app);
+    overlay = window = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(window), "Stillo Agent");
     gtk_window_set_icon_name(GTK_WINDOW(window), "org.stillo.Agent");
     gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
@@ -624,7 +769,8 @@ static void build_window(void) {
         for (int edge = 0; edge < GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; edge++)
             gtk_layer_set_anchor(GTK_WINDOW(window), edge, TRUE);
         gtk_layer_set_exclusive_zone(GTK_WINDOW(window), -1);
-        gtk_layer_set_keyboard_mode(GTK_WINDOW(window), GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE);
+        /* On demand, so a click on another window can take the keyboard (and so close the overlay). */
+        gtk_layer_set_keyboard_mode(GTK_WINDOW(window), GTK_LAYER_SHELL_KEYBOARD_MODE_ON_DEMAND);
     }
 #endif
     if (!layer) gtk_window_set_default_size(GTK_WINDOW(window), 1100, 760);
@@ -885,6 +1031,10 @@ static void agent_settings_changed(GSettings *s, const char *key, gpointer data)
 static void startup(GApplication *application, gpointer data) {
     (void)data;
     g_application_hold(application); /* keep running while hidden */
+    GSimpleAction *open_chat = g_simple_action_new("open-chat", G_VARIANT_TYPE_STRING);
+    g_signal_connect(open_chat, "activate", G_CALLBACK(open_chat_action), NULL);
+    g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(open_chat));
+    g_object_unref(open_chat);
     dbus_register(application);
     store_load();
     providers_load();
@@ -909,6 +1059,7 @@ static int command_line(GApplication *application, GApplicationCommandLine *cl, 
     const char *what = argc > 1 ? argv[1] : "";
     if (g_strcmp0(what, "--toggle") == 0) toggle();
     else if (g_strcmp0(what, "--show") == 0) ui_show();
+    else if (g_strcmp0(what, "--window") == 0) show_app();
     else if (g_strcmp0(what, "--hide") == 0) ui_hide();
     else if (g_strcmp0(what, "--quit") == 0) g_application_quit(G_APPLICATION(app));
     g_strfreev(argv);
@@ -918,13 +1069,13 @@ static int command_line(GApplication *application, GApplicationCommandLine *cl, 
 static void activate(GApplication *application, gpointer data) {
     (void)application;
     (void)data;
-    ui_show();
+    show_app();
 }
 
 int main(int argc, char **argv) {
     if (argc == 5 && strcmp(argv[1], "--mcp") == 0) return mcp_main(argv[2], argv[3], argv[4]);
     if (argc == 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-        printf("Usage: stillo-agent [--toggle | --show | --hide | --quit]\n");
+        printf("Usage: stillo-agent [--toggle | --window | --show | --hide | --quit]\n");
         return 0;
     }
     g_set_prgname("org.stillo.Agent");

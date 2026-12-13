@@ -34,6 +34,7 @@
       <div class="spacer"></div>
       <select id="model" title="Model"></select>
       <button id="vm-button" class="icon-button" title="Agent's computer"><span class="icon" data-icon="display"></span><span id="vm-dot" class="dot"></span></button>
+      <button id="open-window" class="icon-button" title="Open as a window"><span class="icon" data-icon="external"></span></button>
       <button id="close" class="icon-button" title="Close (Esc)"><span class="icon" data-icon="close"></span></button>
     </header>
 
@@ -45,10 +46,17 @@
             <div class="welcome-mark"><span class="icon" data-icon="spark"></span></div>
             <h1 id="welcome-title">What can I help with?</h1>
             <p id="welcome-sub"></p>
+            <div id="suggestions">
+              <button data-prompt="What's on my screen? Explain it briefly." data-send="0" data-screen="1"><span class="icon" data-icon="screen"></span>Explain my screen</button>
+              <button data-prompt="Find the 5 largest folders in my home folder." data-send="1"><span class="icon" data-icon="terminal"></span>Find big folders</button>
+              <button data-prompt="Research this and give me a short summary with sources: " data-send="0"><span class="icon" data-icon="globe"></span>Research a topic</button>
+              <button data-prompt="Help me write " data-send="0"><span class="icon" data-icon="pencil"></span>Help me write</button>
+            </div>
           </div>
           <div id="thread" aria-live="polite"></div>
           <div id="live"></div>
         </div>
+        <button id="to-bottom" title="Scroll to the newest" hidden><span class="icon" data-icon="down"></span></button>
         <footer id="composer-wrap">
           <div id="composer">
             <div id="attachments"></div>
