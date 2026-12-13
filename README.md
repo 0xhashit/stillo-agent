@@ -1,3 +1,5 @@
+<img src="docs/readme/icon.svg" width="96" height="96" alt="">
+
 # Stillo Agent
 
 An AI agent overlay for the Stillo desktop. A quick double tap of Shift opens it with the cursor in the message box. It works with Claude (including your own Claude Code sign-in), ChatGPT and other models, runs local commands only after you approve them, can control apps on your desktop with your permission, and has sub-agents, projects and voice input.

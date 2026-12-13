@@ -22,7 +22,7 @@ executable('stillo-agent',
 install_data('stillo-agent-vosk', install_dir: get_option('libexecdir') / 'stillo', install_mode: 'rwxr-xr-x')
 install_data('org.stillo.agent.gschema.xml', install_dir: get_option('datadir') / 'glib-2.0' / 'schemas')
 install_data('org.stillo.Agent.desktop', install_dir: get_option('datadir') / 'applications')
-install_data('stillo-agent.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
+install_data('org.stillo.Agent.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 install_data('stillo-agent-symbolic.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/status')
 agent_service = configuration_data()
 agent_service.set('BINDIR', agent_bindir)
