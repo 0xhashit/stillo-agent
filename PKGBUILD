@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc='Stillo Agent: an AI agent overlay (double tap of Shift) with Claude, ChatGPT and other models, approved local commands, sub-agents and projects'
 arch=('x86_64')
 url='https://stillo.org'
-license=('custom:unknown')
+license=('Apache-2.0')
 depends=(stillo gtk3 gtk-layer-shell webkit2gtk-4.1 libsoup3 json-glib libsecret glib2 wayland)
 makedepends=(meson ninja pkgconf wayland gtk3 gtk-layer-shell webkit2gtk-4.1 libsoup3 json-glib libsecret)
 optdepends=(
@@ -39,4 +39,5 @@ build() {
 
 package() {
   meson install -C "$srcdir/build" --destdir "$pkgdir" --no-rebuild
+  install -Dm644 "$_tree/NOTICE" "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
 }
