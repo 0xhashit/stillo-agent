@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Settings for the Stillo agent overlay (package stillo-agent). Provider choices and API keys are not here:
+     providers live in ~/.config/stillo/agent/providers.json and keys in the keyring. -->
+<schemalist>
+  <schema id="org.stillo.agent" path="/org/stillo/agent/">
+    <key name="effort" type="s">
+      <choices><choice value="low"/><choice value="medium"/><choice value="high"/><choice value="xhigh"/><choice value="max"/></choices>
+      <default>'high'</default>
+      <summary>How hard the model thinks before it answers</summary>
+    </key>
+    <key name="max-subagents" type="i">
+      <range min="0" max="8"/>
+      <default>4</default>
+      <summary>How many sub-agents one request may run at the same time (0 turns delegation off)</summary>
+    </key>
+    <key name="command-policy" type="s">
+      <choices><choice value="ask"/><choice value="allowlist"/><choice value="never"/></choices>
+      <default>'ask'</default>
+      <summary>Local commands: ask every time, run allowlisted ones without asking, or never offer the tool</summary>
+    </key>
+    <key name="command-allowlist" type="as">
+      <default>[]</default>
+      <summary>Command patterns that run without asking, e.g. 'git status' or 'ls *'</summary>
+    </key>
+    <key name="vm-enabled" type="b">
+      <default>false</default>
+      <summary>Give the agent its own FlintVM desktop and browser</summary>
+    </key>
+    <key name="vm-name" type="s">
+      <default>'stillo-agent'</default>
+      <summary>Name of the agent's FlintVM machine</summary>
+    </key>
+    <key name="vm-width" type="i">
+      <range min="800" max="3840"/>
+      <default>1280</default>
+      <summary>Width of the agent VM's screen</summary>
+    </key>
+    <key name="vm-height" type="i">
+      <range min="600" max="2160"/>
+      <default>800</default>
+      <summary>Height of the agent VM's screen</summary>
+    </key>
+    <key name="flint-binary" type="s">
+      <default>''</default>
+      <summary>Path to the flint program; empty searches PATH and ~/.local/bin</summary>
+    </key>
+    <key name="allowed-sites" type="as">
+      <default>[]</default>
+      <summary>Sites the agent may open in its browser without asking</summary>
+    </key>
+    <key name="blocked-sites" type="as">
+      <default>[]</default>
+      <summary>Sites the agent may never open; blocks win over allows</summary>
+    </key>
+    <key name="other-sites" type="s">
+      <choices><choice value="ask"/><choice value="allow"/><choice value="block"/></choices>
+      <default>'ask'</default>
+      <summary>What happens with sites on neither list</summary>
+    </key>
+    <key name="desktop-control" type="b">
+      <default>false</default>
+      <summary>Let the agent click and type on your own desktop (each action still asks)</summary>
+    </key>
+    <key name="desktop-apps" type="as">
+      <default>[]</default>
+      <summary>Apps the agent may control on your desktop, by app ID; everything else is denied</summary>
+    </key>
+    <key name="screen-capture" type="s">
+      <choices><choice value="ask"/><choice value="allow"/><choice value="never"/></choices>
+      <default>'ask'</default>
+      <summary>Whether the agent may take screenshots of your screen</summary>
+    </key>
+    <key name="show-on-approval" type="b">
+      <default>true</default>
+      <summary>Bring the overlay back when the agent needs an approval</summary>
+    </key>
+    <key name="hide-on-focus-loss" type="b">
+      <default>false</default>
+      <summary>Hide the overlay when another window takes focus (Xorg)</summary>
+    </key>
+    <key name="animations" type="b">
+      <default>true</default>
+      <summary>Animate the overlay</summary>
+    </key>
+    <key name="voice-enabled" type="b">
+      <default>false</default>
+      <summary>Show the microphone button (needs the Vosk voice model)</summary>
+    </key>
+    <key name="voice-model" type="s">
+      <default>'vosk-model-small-en-us-0.15'</default>
+      <summary>Vosk model to download and use</summary>
+    </key>
+  </schema>
+</schemalist>

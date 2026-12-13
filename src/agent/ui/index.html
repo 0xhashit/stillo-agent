@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Nothing remote: no network, no remote images or fonts. Images come only from data: URLs the app hands over. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; font-src 'self'; connect-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Stillo Agent</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="backdrop"></div>
+<main id="panel" role="dialog" aria-label="Stillo Agent">
+  <aside id="sidebar">
+    <div class="side-top">
+      <button id="new-chat" class="side-button" title="New chat (Ctrl+N)"><span class="icon" data-icon="compose"></span>New chat</button>
+      <label class="search"><span class="icon" data-icon="search"></span><input id="search" type="search" placeholder="Search chats" spellcheck="false" autocomplete="off"></label>
+    </div>
+    <nav id="lists">
+      <div class="section-head"><span>Projects</span><button id="new-project" class="mini" title="New project"><span class="icon" data-icon="plus"></span></button></div>
+      <div id="projects"></div>
+      <div class="section-head"><span>Chats</span></div>
+      <div id="chats"></div>
+    </nav>
+    <div class="side-bottom">
+      <button id="open-settings" class="side-button subtle"><span class="icon" data-icon="gear"></span>Agent settings</button>
+    </div>
+  </aside>
+
+  <section id="main">
+    <header id="header">
+      <button id="toggle-sidebar" class="icon-button" title="Show or hide the sidebar"><span class="icon" data-icon="sidebar"></span></button>
+      <div id="crumbs"><span id="crumb-project"></span><span id="chat-title">New chat</span></div>
+      <div class="spacer"></div>
+      <select id="model" title="Model"></select>
+      <button id="vm-button" class="icon-button" title="Agent's computer"><span class="icon" data-icon="display"></span><span id="vm-dot" class="dot"></span></button>
+      <button id="close" class="icon-button" title="Close (Esc)"><span class="icon" data-icon="close"></span></button>
+    </header>
+
+    <div id="body">
+      <div id="chat">
+        <div id="scroller">
+          <div id="setup" hidden></div>
+          <div id="welcome" hidden>
+            <div class="welcome-mark"><span class="icon" data-icon="spark"></span></div>
+            <h1 id="welcome-title">What can I help with?</h1>
+            <p id="welcome-sub"></p>
+          </div>
+          <div id="thread" aria-live="polite"></div>
+          <div id="live"></div>
+        </div>
+        <footer id="composer-wrap">
+          <div id="composer">
+            <div id="attachments"></div>
+            <textarea id="input" rows="1" placeholder="Message Stillo Agent" spellcheck="true" autocomplete="off"></textarea>
+            <div class="composer-row">
+              <button id="attach-screen" class="icon-button" title="Add a screenshot of your screen"><span class="icon" data-icon="screen"></span></button>
+              <button id="mic" class="icon-button" title="Dictate (Vosk, on this computer)" hidden><span class="icon" data-icon="mic"></span></button>
+              <span id="voice-partial"></span>
+              <div class="spacer"></div>
+              <span id="hint">Enter to send, Shift+Enter for a new line</span>
+              <button id="send" class="send" title="Send" disabled><span class="icon" data-icon="up"></span></button>
+              <button id="stop" class="send stop" title="Stop" hidden><span class="icon" data-icon="stop"></span></button>
+            </div>
+          </div>
+        </footer>
+      </div>
+
+      <aside id="vm-panel" hidden>
+        <div class="vm-head">
+          <span class="vm-title">Agent's computer</span>
+          <span id="vm-state" class="pill"></span>
+          <div class="spacer"></div>
+          <button id="vm-start" class="text-button">Start</button>
+          <button id="vm-stop" class="text-button" hidden>Shut down</button>
+          <button id="vm-viewer" class="icon-button" title="Open in a window" hidden><span class="icon" data-icon="external"></span></button>
+        </div>
+        <div id="vm-screen" tabindex="0" title="Click to control the agent's computer; keys go to it while it has focus">
+          <img id="vm-frame" alt="">
+          <div id="vm-empty"></div>
+        </div>
+        <div class="vm-foot"><span id="vm-hint">Click into the screen to use it yourself.</span></div>
+      </aside>
+    </div>
+
+  </section>
+</main>
+
+<div id="sheet-layer" hidden>
+  <form id="project-sheet" class="sheet" autocomplete="off">
+    <h2 id="project-sheet-title">New project</h2>
+    <label>Name<input id="project-name" required maxlength="80"></label>
+    <label>Folder <span class="muted">(commands run here)</span>
+      <span class="row"><input id="project-folder" readonly placeholder="None"><button type="button" id="project-pick" class="text-button">Choose…</button></span>
+    </label>
+    <label>Instructions <span class="muted">(the agent reads these in every chat of the project)</span>
+      <textarea id="project-instructions" rows="5"></textarea>
+    </label>
+    <div class="sheet-buttons">
+      <button type="button" id="project-delete" class="text-button danger" hidden>Delete project</button>
+      <div class="spacer"></div>
+      <button type="button" id="project-cancel" class="text-button">Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</div>
+
+<div id="menu" hidden></div>
+<div id="toasts"></div>
+<script src="markdown.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

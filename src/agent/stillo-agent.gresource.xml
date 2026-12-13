@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/org/stillo/Agent">
+    <file>ui/index.html</file>
+    <file>ui/app.css</file>
+    <file>ui/app.js</file>
+    <file>ui/markdown.js</file>
+  </gresource>
+</gresources>

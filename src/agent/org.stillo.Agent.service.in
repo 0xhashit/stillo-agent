@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.stillo.Agent
+Exec=@BINDIR@/stillo-agent --gapplication-service

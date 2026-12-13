@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+# Stillo Agent's speech recognizer: reads 16 kHz mono 16-bit samples on stdin and prints
+# {"partial": "..."} while someone speaks and {"text": "..."} for each finished phrase.
+# Runs inside the private Vosk environment that Settings > Agent sets up.
+import json
+import sys
+
+from vosk import KaldiRecognizer, Model, SetLogLevel
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("usage: stillo-agent-vosk MODEL_DIR", file=sys.stderr)
+        return 2
+    SetLogLevel(-1)
+    recognizer = KaldiRecognizer(Model(sys.argv[1]), 16000)
+    last_partial = ""
+    stdin = sys.stdin.buffer
+    while True:
+        data = stdin.read(4000)
+        if not data:
+            break
+        if recognizer.AcceptWaveform(data):
+            text = json.loads(recognizer.Result()).get("text", "")
+            if text:
+                print(json.dumps({"text": text}), flush=True)
+            last_partial = ""
+        else:
+            partial = json.loads(recognizer.PartialResult()).get("partial", "")
+            if partial and partial != last_partial:
+                print(json.dumps({"partial": partial}), flush=True)
+                last_partial = partial
+    text = json.loads(recognizer.FinalResult()).get("text", "")
+    if text:
+        print(json.dumps({"text": text}), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
