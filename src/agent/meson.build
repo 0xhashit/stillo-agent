@@ -13,7 +13,7 @@ agent_wl = [
 ]
 executable('stillo-agent',
   ['main.c', 'json.c', 'store.c', 'providers.c', 'oauth.c', 'run.c', 'tools.c', 'rules.c', 'vm.c', 'context.c',
-   'input.c', 'wlinput.c', 'voice.c', 'mcp.c', agent_ui, agent_wl],
+   'input.c', 'wlinput.c', 'voice.c', 'mcp.c', 'images.c', 'quick.c', agent_ui, agent_wl],
   dependencies: [dependency('gtk+-3.0'), dependency('gtk-layer-shell-0'), dependency('webkit2gtk-4.1'),
                  dependency('libsoup-3.0'), dependency('json-glib-1.0'), dependency('libsecret-1'),
                  dependency('gio-unix-2.0'), dependency('wayland-client')],
@@ -28,3 +28,6 @@ agent_service = configuration_data()
 agent_service.set('BINDIR', agent_bindir)
 configure_file(input: 'org.stillo.Agent.service.in', output: 'org.stillo.Agent.service',
                configuration: agent_service, install_dir: get_option('datadir') / 'dbus-1/services')
+# "Translate" in the right-click menu of GTK 3 apps; Stillo's session adds it to GTK_MODULES when installed.
+shared_module('stillo-agent-translate', 'gtk-module/translate-module.c', dependencies: [dependency('gtk+-3.0')],
+              install: true, install_dir: get_option('libdir') / 'gtk-3.0' / 'modules')

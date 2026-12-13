@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- Nothing remote: no network, no remote images or fonts. Images come only from data: URLs the app hands over. -->
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; font-src 'self'; connect-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: 'self'; font-src 'self'; connect-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Stillo Agent</title>
 <link rel="stylesheet" href="app.css">
 </head>
@@ -57,6 +57,26 @@
           <div id="live"></div>
         </div>
         <button id="to-bottom" title="Scroll to the newest" hidden><span class="icon" data-icon="down"></span></button>
+        <div id="extras">
+          <div id="away" hidden></div>
+          <div id="selection" hidden>
+            <div class="sel-head"><span class="icon" data-icon="quote"></span><span id="sel-text"></span>
+              <button id="sel-close" class="icon-button small" title="Dismiss"><span class="icon" data-icon="close"></span></button></div>
+            <div class="sel-actions">
+              <button data-action="explain"><span class="icon" data-icon="bulb"></span>Explain</button>
+              <button data-action="rewrite"><span class="icon" data-icon="pencil"></span>Rewrite</button>
+              <button data-action="translate"><span class="icon" data-icon="translate"></span><span id="translate-label">Translate</span></button>
+              <button data-action="summarize"><span class="icon" data-icon="list"></span>Summarize</button>
+            </div>
+          </div>
+          <div id="quick" hidden>
+            <div class="quick-head"><span class="icon" data-icon="spark"></span><span id="quick-title"></span><div class="spacer"></div>
+              <button id="quick-copy" class="text-button small" hidden><span class="icon" data-icon="copy"></span>Copy</button>
+              <button id="quick-chat" class="text-button small" hidden>Continue in chat</button>
+              <button id="quick-close" class="icon-button small" title="Close"><span class="icon" data-icon="close"></span></button></div>
+            <div id="quick-body" class="prose"></div>
+          </div>
+        </div>
         <footer id="composer-wrap">
           <div id="composer">
             <div id="attachments"></div>
@@ -64,9 +84,11 @@
             <div class="composer-row">
               <button id="attach-screen" class="icon-button" title="Add a screenshot of your screen"><span class="icon" data-icon="screen"></span></button>
               <button id="mic" class="icon-button" title="Dictate (Vosk, on this computer)" hidden><span class="icon" data-icon="mic"></span></button>
+              <button id="image-mode" class="icon-button" title="Create an image" hidden><span class="icon" data-icon="image"></span></button>
               <span id="voice-partial"></span>
               <div class="spacer"></div>
               <span id="hint">Enter to send, Shift+Enter for a new line</span>
+              <button id="expand" class="icon-button" title="Open the full chat"><span class="icon" data-icon="expand"></span></button>
               <button id="send" class="send" title="Send" disabled><span class="icon" data-icon="up"></span></button>
               <button id="stop" class="send stop" title="Stop" hidden><span class="icon" data-icon="stop"></span></button>
             </div>

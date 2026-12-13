@@ -148,6 +148,7 @@ struct AgentRun {
 };
 
 void run_send(Conversation *c, const char *text, JsonArray *images);
+void run_send_hinted(Conversation *c, const char *text, JsonArray *images, const char *hint);
 void run_stop(Conversation *c);
 gboolean run_rewind(Conversation *c, guint index, const char *text);
 gboolean run_busy(Conversation *c);
@@ -209,6 +210,26 @@ void ui_ask_approval(AgentRun *run, const char *approval_id, const char *kind, c
                      const char *suggested_pattern);
 void ui_refresh_index(void);
 void ui_conversation_changed(Conversation *c);
+
+/* ---- Images (images.c) ---- */
+typedef void (*ImageDone)(const char *name, const char *path, const char *error, gpointer data);
+char *images_dir(void);
+gboolean images_valid_name(const char *name);
+gboolean images_ready(char **why);
+void images_generate(const char *prompt, const char *size, GCancellable *cancel, ImageDone done, gpointer data);
+void images_models(const char *provider_id, void (*done)(JsonNode *models, const char *error, gpointer data),
+                   gpointer data);
+
+/* ---- Quick answers (quick.c): one-off Explain, Rewrite, Translate and Summarize outside the chats ---- */
+void quick_start(const char *action, const char *text);
+void quick_stop(void);
+/* Keeps the last quick answer as a new chat and opens it. */
+void quick_to_chat(void);
+char *translate_language(void); /* the target, never empty */
+/* While the agent was hidden: chats that finished, for the summary shown when it opens again. */
+void away_add(Conversation *c, const char *error);
+JsonNode *away_json(void);
+void away_clear(void);
 
 /* ---- Screen context and voice (context.c, voice.c) ---- */
 void context_capture_screen(void (*done)(const char *png_base64, const char *error, gpointer data), gpointer data);

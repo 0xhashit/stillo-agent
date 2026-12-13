@@ -90,5 +90,42 @@
       <default>'vosk-model-small-en-us-0.15'</default>
       <summary>Vosk model to download and use</summary>
     </key>
+    <key name="overlay-style" type="s">
+      <choices><choice value="compact"/><choice value="full"/></choices>
+      <default>'compact'</default>
+      <summary>How double Shift opens the agent</summary>
+      <description>compact: a small bar that grows into the full chat once you send something; full: the whole chat window.</description>
+    </key>
+    <key name="selection-actions" type="b">
+      <default>true</default>
+      <summary>Offer actions for the text you selected</summary>
+      <description>When the overlay opens, it shows the text selected in the app you were using with Explain, Rewrite, Translate and Summarize. The text goes to the model only when you pick an action.</description>
+    </key>
+    <key name="context-menu-translate" type="b">
+      <default>true</default>
+      <summary>Add Translate to the right-click menu of GTK 3 apps</summary>
+    </key>
+    <key name="translate-language" type="s">
+      <default>''</default>
+      <summary>Language to translate into</summary>
+      <description>An English language name such as German or Japanese. Empty means the system language.</description>
+    </key>
+    <key name="translate-fallback" type="s">
+      <default>'English'</default>
+      <summary>Language for text that is already in the translation language</summary>
+    </key>
+    <key name="image-provider" type="s">
+      <default>''</default>
+      <summary>Provider that creates images</summary>
+      <description>The id of a provider with an OpenAI-compatible images endpoint, such as openai or venice. Empty turns image creation off.</description>
+    </key>
+    <key name="image-model" type="s">
+      <default>''</default>
+      <summary>Image model</summary>
+    </key>
+    <key name="image-size" type="s">
+      <default>'1024x1024'</default>
+      <summary>Image size, as WIDTHxHEIGHT</summary>
+    </key>
   </schema>
 </schemalist>

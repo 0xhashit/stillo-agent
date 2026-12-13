@@ -186,6 +186,154 @@ gboolean ui_visible(void) { return window && gtk_widget_get_visible(window); }
 
 static void build_app_window(void);
 static void set_panel_rect(JsonObject *m);
+static void use_mode(Mode m);
+static void present(void);
+
+/* What the page needs when it appears: the mode, how double Shift opens (compact bar or full chat) and the
+ * chats that finished while it was hidden. */
+static void send_shown(void) {
+    JsonObject *e = json_object_new();
+    json_object_set_string_member(e, "type", "shown");
+    json_object_set_string_member(e, "mode", mode == MODE_APP ? "app" : "overlay");
+    GSettings *s = agent_settings();
+    char *style = s ? g_settings_get_string(s, "overlay-style") : g_strdup("compact");
+    json_object_set_string_member(e, "style", style);
+    g_free(style);
+    json_object_set_member(e, "away", away_json());
+    char *lang = translate_language();
+    json_object_set_string_member(e, "translate_to", lang);
+    g_free(lang);
+    json_object_set_boolean_member(e, "images", images_ready(NULL));
+    ui_send(e);
+}
+
+/* ---------------------------------------------------------------- the selection and quick answers
+ *
+ * When the overlay opens, the text selected in the app the person came from (the primary selection) is
+ * offered with Explain, Rewrite, Translate and Summarize. Stillo's compositor gives the overlay the keyboard
+ * as it maps, so the selection offer reaches it a moment later. The text stays here until an action is
+ * picked. A request from the right-click Translate item or the Translate shortcut waits for the same moment. */
+static char *pending_action; /* run this on the selection (or pending_text) once it is read */
+static char *pending_text;
+static char *last_offered;   /* the selection shown last time: an old selection is not offered again */
+static guint selection_timer;
+
+static void selection_read(GtkClipboard *clip, const char *text, gpointer data) {
+    (void)clip;
+    (void)data;
+    char *t = text ? g_strstrip(g_strdup(text)) : NULL;
+    if (t && g_utf8_strlen(t, -1) > 20000) *g_utf8_offset_to_pointer(t, 20000) = 0;
+    if (pending_action) {
+        const char *use = pending_text ? pending_text : t;
+        JsonObject *e = json_object_new();
+        json_object_set_string_member(e, "type", "quick_request");
+        json_object_set_string_member(e, "action", pending_action);
+        json_object_set_string_member(e, "text", use ? use : "");
+        ui_send(e);
+        if (use && *use) quick_start(pending_action, use);
+        g_clear_pointer(&pending_action, g_free);
+        g_clear_pointer(&pending_text, g_free);
+    } else {
+        GSettings *s = agent_settings();
+        gboolean offer = (!s || g_settings_get_boolean(s, "selection-actions")) && t && *t &&
+                         g_strcmp0(t, last_offered) != 0;
+        if (offer) {
+            g_free(last_offered);
+            last_offered = g_strdup(t);
+            ui_event("selection", "text", t, NULL);
+        }
+    }
+    g_free(t);
+}
+
+static gboolean read_selection(gpointer data) {
+    (void)data;
+    selection_timer = 0;
+    if (!ui_visible()) return G_SOURCE_REMOVE;
+    if (pending_action && pending_text) selection_read(NULL, NULL, NULL);
+    else gtk_clipboard_request_text(gtk_clipboard_get(GDK_SELECTION_PRIMARY), selection_read, NULL);
+    return G_SOURCE_REMOVE;
+}
+
+static void read_selection_soon(void) {
+    if (selection_timer) g_source_remove(selection_timer);
+    selection_timer = g_timeout_add(140, read_selection, NULL);
+}
+
+/* Opens the compact bar and runs a quick action: on text, or on the selection when text is NULL. */
+static void quick_request(const char *action, const char *text) {
+    g_free(pending_action);
+    g_free(pending_text);
+    pending_action = g_strdup(action);
+    pending_text = text && *text ? g_strdup(text) : NULL;
+    if (app_window && gtk_widget_get_visible(app_window)) {
+        use_mode(MODE_APP);
+        present();
+        read_selection_soon();
+    } else {
+        use_mode(MODE_OVERLAY);
+        present();
+    }
+}
+
+/* ---------------------------------------------------------------- generated images: save and copy */
+
+static char *image_path(const char *name) {
+    if (!images_valid_name(name)) return NULL;
+    char *dir = images_dir();
+    char *path = g_build_filename(dir, name, NULL);
+    g_free(dir);
+    if (!g_file_test(path, G_FILE_TEST_IS_REGULAR)) g_clear_pointer(&path, g_free);
+    return path;
+}
+
+static void image_saved(GtkNativeDialog *dialog, int response, gpointer data) {
+    char *from = data;
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GFile *to = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        GFile *src = g_file_new_for_path(from);
+        GError *error = NULL;
+        if (!g_file_copy(src, to, G_FILE_COPY_OVERWRITE, NULL, NULL, NULL, &error)) {
+            ui_event("toast", "text", error->message, NULL);
+            g_error_free(error);
+        } else ui_event("toast", "text", "Image saved", NULL);
+        g_object_unref(src);
+        g_object_unref(to);
+    }
+    dialog_open = FALSE;
+    g_free(from);
+    g_object_unref(dialog);
+}
+
+static void image_save(const char *name) {
+    char *path = image_path(name);
+    if (!path) return;
+    GtkFileChooserNative *d = gtk_file_chooser_native_new("Save Image", GTK_WINDOW(window),
+                                                          GTK_FILE_CHOOSER_ACTION_SAVE, "_Save", "_Cancel");
+    gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(d), TRUE);
+    const char *pictures = g_get_user_special_dir(G_USER_DIRECTORY_PICTURES);
+    if (pictures) gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(d), pictures);
+    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(d), name);
+    dialog_open = TRUE;
+    g_signal_connect(d, "response", G_CALLBACK(image_saved), path);
+    gtk_native_dialog_show(GTK_NATIVE_DIALOG(d));
+}
+
+static void image_copy(const char *name) {
+    char *path = image_path(name);
+    if (!path) return;
+    GError *error = NULL;
+    GdkPixbuf *pix = gdk_pixbuf_new_from_file(path, &error);
+    if (pix) {
+        gtk_clipboard_set_image(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), pix);
+        g_object_unref(pix);
+        ui_event("toast", "text", "Image copied", NULL);
+    } else {
+        ui_event("toast", "text", error->message, NULL);
+        g_error_free(error);
+    }
+    g_free(path);
+}
 
 /* Moves the web view into the window of the mode: one page, one state, two ways to look at it. */
 static void use_mode(Mode m) {
@@ -231,7 +379,8 @@ static void present(void) {
     gtk_widget_show(window);
     gtk_window_present_with_time(GTK_WINDOW(window), GDK_CURRENT_TIME);
     gtk_widget_grab_focus(GTK_WIDGET(view));
-    ui_event("shown", "mode", mode == MODE_APP ? "app" : "overlay", NULL);
+    send_shown();
+    if (mode == MODE_OVERLAY) read_selection_soon();
 }
 
 /* Shows the agent where it is now: the app window when that is open, else the overlay. */
@@ -396,7 +545,7 @@ static void handle(JsonObject *m) {
         ui_refresh_index();
         Conversation *c = store_conversation(current_conv);
         if (c) ui_conversation_changed(c);
-        if (ui_visible()) ui_event("shown", NULL, NULL);
+        if (ui_visible()) send_shown();
     } else if (g_strcmp0(type, "hide") == 0) {
         ui_hide();
     } else if (g_strcmp0(type, "panel_rect") == 0) {
@@ -449,7 +598,8 @@ static void handle(JsonObject *m) {
             json_array_add_object_element(images, b);
         }
         gboolean fresh = json_array_get_length(c->messages) == 0;
-        run_send(c, aj_str(m, "text"), images);
+        run_send_hinted(c, aj_str(m, "text"), images, aj_bool(m, "make_image", FALSE) ?
+                        "The person used the image button: create the picture they describe with generate_image." : NULL);
         json_array_unref(images);
         if (fresh) ui_conversation_changed(c);
         else {
@@ -460,6 +610,20 @@ static void handle(JsonObject *m) {
             if (n) json_object_set_object_member(e, "message", aj_object_copy(json_array_get_object_element(c->messages, n - 1)));
             ui_send(e);
         }
+    } else if (g_strcmp0(type, "quick") == 0) {
+        quick_start(aj_str(m, "action"), aj_str(m, "text"));
+    } else if (g_strcmp0(type, "quick_stop") == 0) {
+        quick_stop();
+    } else if (g_strcmp0(type, "quick_to_chat") == 0) {
+        quick_to_chat();
+    } else if (g_strcmp0(type, "away_seen") == 0) {
+        away_clear();
+    } else if (g_strcmp0(type, "image_save") == 0) {
+        image_save(aj_str(m, "file"));
+    } else if (g_strcmp0(type, "image_copy") == 0) {
+        image_copy(aj_str(m, "file"));
+    } else if (g_strcmp0(type, "selection_dismissed") == 0) {
+        /* last_offered keeps it from coming back */
     } else if (g_strcmp0(type, "rewind") == 0) {
         Conversation *c = conv_for(m, FALSE);
         if (c && run_rewind(c, (guint)aj_int(m, "index", 0), aj_str(m, "text"))) ui_conversation_changed(c);
@@ -635,7 +799,14 @@ static void serve_ui(WebKitURISchemeRequest *request, gpointer data) {
     const char *path = webkit_uri_scheme_request_get_path(request);
     GBytes *bytes = NULL;
     GError *error = NULL;
-    if (!path || strstr(path, "..") || !g_regex_match_simple("^/[a-z0-9_-]+\\.(html|css|js|svg)$", path, 0, 0)) {
+    const char *image = path && g_str_has_prefix(path, "/images/") ? path + 8 : NULL;
+    char *image_file = image ? image_path(image) : NULL;
+    if (image) {
+        char *text = NULL;
+        gsize len = 0;
+        if (image_file && g_file_get_contents(image_file, &text, &len, &error)) bytes = g_bytes_new_take(text, len);
+        else if (!error) error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No such image");
+    } else if (!path || strstr(path, "..") || !g_regex_match_simple("^/[a-z0-9_-]+\\.(html|css|js|svg)$", path, 0, 0)) {
         error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Not part of the agent's page");
     } else {
         const char *dev = g_getenv("STILLO_AGENT_UI");
@@ -651,12 +822,14 @@ static void serve_ui(WebKitURISchemeRequest *request, gpointer data) {
             g_free(res);
         }
     }
+    g_free(image_file);
     if (!bytes) {
         webkit_uri_scheme_request_finish_error(request, error);
         g_error_free(error);
         return;
     }
-    const char *type = g_str_has_suffix(path, ".html") ? "text/html" : g_str_has_suffix(path, ".css") ? "text/css"
+    const char *type = image ? (g_str_has_suffix(path, ".png") ? "image/png" : g_str_has_suffix(path, ".jpg") ? "image/jpeg" : "image/webp")
+                     : g_str_has_suffix(path, ".html") ? "text/html" : g_str_has_suffix(path, ".css") ? "text/css"
                      : g_str_has_suffix(path, ".js") ? "text/javascript" : "image/svg+xml";
     GInputStream *in = g_memory_input_stream_new_from_bytes(bytes);
     webkit_uri_scheme_request_finish(request, in, (gint64)g_bytes_get_size(bytes), type);
@@ -887,6 +1060,15 @@ static JsonObject *status_object(void) {
         json_object_set_int_member(usage, p->id, usage_today(p->id));
     }
     json_object_set_object_member(o, "usage_today", usage);
+    JsonObject *img = json_object_new();
+    char *img_why = NULL;
+    json_object_set_boolean_member(img, "ready", images_ready(&img_why));
+    if (img_why) json_object_set_string_member(img, "why", img_why);
+    g_free(img_why);
+    json_object_set_object_member(o, "images", img);
+    char *lang = translate_language();
+    json_object_set_string_member(o, "translate_to", lang);
+    g_free(lang);
     return o;
 }
 
@@ -926,6 +1108,13 @@ static void doctor_done(JsonNode *checks, gpointer data) {
     JsonObject *o = status_object();
     json_object_set_member(o, "checks", json_node_copy(checks));
     reply_json(inv, o);
+}
+
+static void image_models_done(JsonNode *models, const char *error, gpointer data) {
+    JsonObject *o = json_object_new();
+    json_object_set_member(o, "models", json_node_copy(models));
+    if (error) json_object_set_string_member(o, "message", error);
+    reply_json(data, o);
 }
 
 static void settings_call(GDBusConnection *c, const char *sender, const char *path, const char *iface, const char *method,
@@ -981,6 +1170,15 @@ static void settings_call(GDBusConnection *c, const char *sender, const char *pa
     } else if (g_strcmp0(op, "show") == 0) {
         ui_show();
         reply_json(inv, status_object());
+    } else if (g_strcmp0(op, "quick") == 0) {
+        /* The right-click Translate item in apps (stillo-agent-gtk module), and Settings' preview. */
+        const char *action = aj_str(req, "action");
+        if (g_strcmp0(action, "translate") == 0 || g_strcmp0(action, "explain") == 0 ||
+            g_strcmp0(action, "rewrite") == 0 || g_strcmp0(action, "summarize") == 0)
+            quick_request(action, aj_str(req, "text"));
+        reply_json(inv, json_object_new());
+    } else if (g_strcmp0(op, "image_models") == 0) {
+        images_models(aj_str(req, "provider"), image_models_done, inv);
     } else {
         reply_json(inv, status_object());
     }
@@ -1060,6 +1258,7 @@ static int command_line(GApplication *application, GApplicationCommandLine *cl, 
     if (g_strcmp0(what, "--toggle") == 0) toggle();
     else if (g_strcmp0(what, "--show") == 0) ui_show();
     else if (g_strcmp0(what, "--window") == 0) show_app();
+    else if (g_strcmp0(what, "--translate") == 0) quick_request("translate", NULL);
     else if (g_strcmp0(what, "--hide") == 0) ui_hide();
     else if (g_strcmp0(what, "--quit") == 0) g_application_quit(G_APPLICATION(app));
     g_strfreev(argv);
@@ -1075,9 +1274,15 @@ static void activate(GApplication *application, gpointer data) {
 int main(int argc, char **argv) {
     if (argc == 5 && strcmp(argv[1], "--mcp") == 0) return mcp_main(argv[2], argv[3], argv[4]);
     if (argc == 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-        printf("Usage: stillo-agent [--toggle | --window | --show | --hide | --quit]\n");
+        printf("Usage: stillo-agent [--toggle | --window | --translate | --show | --hide | --quit]\n"
+               "  --translate  translates the selected text into the language set in Settings > Agent\n");
         return 0;
     }
+    /* On NVIDIA's driver the GTK 3 window showing WebKit's GPU buffers flickers while text streams. WebKit still
+     * draws on the GPU here, but hands the window shared-memory frames that GTK paints without GL. (Turning the
+     * DMA-BUF renderer off leaves WebKit 2.54 blank.) An explicit setting in the environment wins. */
+    if (g_file_test("/proc/driver/nvidia/version", G_FILE_TEST_EXISTS))
+        g_setenv("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1", FALSE);
     g_set_prgname("org.stillo.Agent");
     g_set_application_name("Stillo Agent");
     app = gtk_application_new(AGENT_APP_ID, G_APPLICATION_HANDLES_COMMAND_LINE);

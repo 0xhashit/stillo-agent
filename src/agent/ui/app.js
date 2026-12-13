@@ -50,6 +50,13 @@ const ICONS = {
   keyboard: '<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.5M9.5 10h.5M13.5 10h.5M17.5 10h.5M7 14h10"/>',
   shield: '<path d="M12 3 4.5 6v5.5c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6L12 3Z"/>',
   tool: '<path d="M14.5 5.5a4 4 0 0 0 4.9 5L20 11l-9 9-3.5-3.5 9-9-.5-.6a4 4 0 0 0-1.5-1.4Z"/>',
+  quote: '<path d="M5 17.5c2.5-.6 4-2.6 4-5.5V7H5v5h3M14 17.5c2.5-.6 4-2.6 4-5.5V7h-4v5h3"/>',
+  bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3Z"/>',
+  translate: '<path d="M3.5 5.5h9M8 3.5v2M5.5 5.5c.5 3 2.5 5.5 5.5 7M10.5 5.5c-.5 3-2.5 6-6 8"/><path d="m12 20.5 4-9.5 4 9.5M13.3 17.5h5.4"/>',
+  list: '<path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.8" cy="6.5" r="1" fill="black"/><circle cx="4.8" cy="12" r="1" fill="black"/><circle cx="4.8" cy="17.5" r="1" fill="black"/>',
+  image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m4 17.5 5-4.5 4 3.5 3-2.5 4.5 3.5"/>',
+  expand: '<path d="M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5"/>',
+  save: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/>',
 };
 
 function iconUrl(name) {
@@ -90,6 +97,11 @@ const S = {
   vm: { state: "stopped" },
   voiceOn: false,
   editingProject: null,
+  mini: false,            // the compact bar
+  sel: null,              // the selection offered with Explain, Rewrite, Translate and Summarize
+  quick: null,            // {action, text, answer, done, error}: a quick answer
+  away: [],               // chats that finished while the agent was hidden
+  imageMode: false,       // the next message asks for a picture
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -144,11 +156,22 @@ function setMode(mode) {
 const FRESH_AFTER_MS = 15 * 60 * 1000;
 
 function shown(e) {
-  if (e && e.mode) setMode(e.mode);
-  const idleChat = S.conv && !S.busy[S.conv.id] && !Object.values(S.approvals).some((a) => a.conv === S.conv.id);
+  e = e || {};
+  if (e.mode) setMode(e.mode);
+  if (e.style) S.style = e.style;
+  if (e.translate_to) { S.translateTo = e.translate_to; $("translate-label").textContent = "Translate to " + e.translate_to; }
+  if (e.images !== undefined) { S.imagesOn = !!e.images; $("image-mode").hidden = !S.imagesOn; if (!S.imagesOn) setImageMode(false); }
+  const approvals = S.conv && Object.values(S.approvals).some((a) => a.conv === S.conv.id);
+  const idleChat = S.conv && !S.busy[S.conv.id] && !approvals;
   if (S.mode !== "app" && S.hiddenAt && Date.now() - S.hiddenAt > FRESH_AFTER_MS && idleChat && !$("input").value.trim())
     newChat(null);
   S.hiddenAt = 0;
+  /* Each opening offers the selection afresh (it arrives a moment later); an answer still streaming stays. */
+  hideSelection();
+  if (S.quick && S.quick.done) closeQuick();
+  const working = S.conv && (S.busy[S.conv.id] || approvals || (S.conv.messages || []).length);
+  setMini(S.mode !== "app" && (S.style || "compact") === "compact" && !working);
+  if (e.away) renderAway(e.away);
   document.body.classList.add("shown");
   requestAnimationFrame(() => {
     if ($("sheet-layer").hidden) $("input").focus();
@@ -163,7 +186,7 @@ function sendPanelRect() {
   if (!document.body.classList.contains("layer")) return;
   clearTimeout(rectTimer);
   rectTimer = setTimeout(() => {
-    if (!$("sheet-layer").hidden || !$("menu").hidden) { post({ type: "panel_rect", width: 0, height: 0 }); return; }
+    if (!$("sheet-layer").hidden || !$("menu").hidden || $("lightbox")) { post({ type: "panel_rect", width: 0, height: 0 }); return; }
     const r = $("panel").getBoundingClientRect();
     post({ type: "panel_rect", x: Math.floor(r.left), y: Math.floor(r.top), width: Math.ceil(r.width), height: Math.ceil(r.height) });
   }, 30);
@@ -419,6 +442,7 @@ function toolLabel(name, input, running) {
     screen_type: ["Typed on your screen", "keyboard"],
     screen_key: ["Pressed " + (input.key || "a key") + " on your screen", "keyboard"],
     delegate: [(running ? "Running " : "Ran ") + ((input.tasks || []).length || "") + " sub-agents", "people"],
+    generate_image: [running ? "Creating an image" : "Created an image", "image"],
   }[n];
   if (L) return { text: L[0], icon: L[1], code: L[2] };
   return { text: (running ? "Using " : "Used ") + n.replace(/_/g, " "), icon: "tool" };
@@ -634,6 +658,8 @@ function renderMessages(root, conv, nested) {
                                 (body) => body.append(el("div", "thinking-text", t))));
       } else if (b.type === "tool_use" || b.type === "cli_tool_use") {
         stepBox().append(toolStep(b, results));
+        const pic = shortName(b.name) === "generate_image" && generatedImage(results[b.id]);
+        if (pic) { ensure().append(pic); steps = null; }
         if (shortName(b.name) === "delegate" && !nested) {
           const cards = subagentCards(b.id);
           if (cards) stepBox().append(cards);
@@ -690,10 +716,15 @@ function greeting() {
   return h < 5 ? "Working late?" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 }
 
-let liveFrame = 0;
+/* Tokens arrive far faster than a reader follows; the answer is laid out at most every 50 ms, on a frame. */
+let liveFrame = 0, liveTimer = 0, liveAt = 0;
 function scheduleLive() {
-  if (liveFrame) return;
-  liveFrame = requestAnimationFrame(() => { liveFrame = 0; renderLive(); });
+  if (liveFrame || liveTimer) return;
+  const wait = Math.max(0, 50 - (performance.now() - liveAt));
+  liveTimer = setTimeout(() => {
+    liveTimer = 0;
+    liveFrame = requestAnimationFrame(() => { liveFrame = 0; liveAt = performance.now(); renderLive(); });
+  }, wait);
 }
 
 /* The live area is patched in place while text streams: the answer's blocks that did not change keep their
@@ -844,12 +875,19 @@ function newChat(projectId) {
 }
 
 function send() {
-  const text = $("input").value.trim();
+  let text = $("input").value.trim();
   const images = S.attachments.filter((a) => a.data).map((a) => ({ media_type: a.media_type, data: a.data }));
   if ((!text && !images.length) || (S.conv && S.busy[S.conv.id])) return;
   const cur = selection();
   if (!cur) { toast("Connect a model provider in Settings first."); return; }
+  if (S.sel && !$("selection").hidden && text) {
+    text = "About this text:\n\n" + S.sel.split("\n").map((l) => "> " + l).join("\n") + "\n\n" + text;
+    hideSelection();
+  }
   const msg = { type: "send", text, images, provider: cur.provider.id, model: cur.model };
+  if (S.imageMode) { msg.make_image = true; setImageMode(false); }
+  if (S.quick) closeQuick();
+  setMini(false);
   if (S.conv) msg.conv = S.conv.id; else msg.project = S.draftProject || "";
   if (S.conv) S.busy[S.conv.id] = true;
   S.notices = (S.notices || []).filter((n) => !S.conv || n.conv !== S.conv.id);
@@ -1106,12 +1144,28 @@ function onEvent(e) {
     case "folder": $("project-folder").value = e.path || ""; break;
     case "project_saved": closeSheet(); if (!S.conv && !S.editingProject) newChat(e.id); break;
     case "notice": toast(e.text); break;
+    case "toast": toast(e.text); break;
+    case "selection": showSelection(e.text); break;
+    case "quick_request":
+      if (S.mode !== "app") setMini(true);
+      hideSelection();
+      if (!e.text) { openQuick(e.action, ""); quickDone({ error: "Select some text first, then try again." }); }
+      else openQuick(e.action, e.text);
+      break;
+    case "quick_delta":
+      if (S.quick && !S.quick.done) { S.quick.answer += e.text; scheduleQuick(); }
+      break;
+    case "quick_done": if (S.quick) quickDone(e); break;
   }
 }
 
 function refreshStep(id, done) {
   const step = document.querySelector('.step[data-tool="' + CSS.escape(id) + '"]');
   if (!step) return;
+  if (done && shortName(step.dataset.name) === "generate_image" && !document.querySelector('.gen-image[data-tool="' + CSS.escape(id) + '"]')) {
+    const pic = generatedImage(S.results[id]);
+    if (pic) { pic.dataset.tool = id; (step.closest(".steps") || step).after(pic); }
+  }
   if (done) {
     const res = S.results[id];
     step.classList.remove("running");
@@ -1157,6 +1211,156 @@ window.agentReceive = (e) => {
 
 /* ------------------------------------------------------------------ wiring */
 
+/* ------------------------------------------------------------------ the compact bar and its extras */
+
+function setMini(on) {
+  on = !!on && S.mode !== "app" && document.body.classList.contains("layer");
+  if (S.mini === on) return;
+  S.mini = on;
+  if (on) measureMini();
+  document.body.classList.toggle("compact", on);
+  if (!on) requestAnimationFrame(() => { if (nearBottom()) toBottom(); });
+  sendPanelRect();
+}
+
+function measureMini() {
+  if (!S.mini) return;
+  const h = $("composer-wrap").offsetHeight + $("extras").offsetHeight + 12;
+  document.documentElement.style.setProperty("--mini-h", Math.round(Math.min(h, window.innerHeight * 0.72)) + "px");
+}
+
+function showSelection(text) {
+  if (!text || (S.quick && !S.quick.done)) return;
+  S.sel = text;
+  $("sel-text").textContent = clip(text, 400);
+  $("selection").hidden = false;
+  measureMini();
+}
+
+function hideSelection() {
+  if (!$("selection").hidden) post({ type: "selection_dismissed" });
+  $("selection").hidden = true;
+  S.sel = null;
+}
+
+const QUICK_TITLES = { explain: "Explanation", rewrite: "Rewritten", summarize: "Summary", translate: "Translation" };
+function openQuick(action, text) {
+  S.quick = { action, text, answer: "", done: false };
+  $("quick-title").textContent = QUICK_TITLES[action] || "Answer";
+  $("quick").classList.remove("error");
+  $("quick-body").replaceChildren();
+  $("quick-copy").hidden = $("quick-chat").hidden = true;
+  $("quick").hidden = false;
+  measureMini();
+}
+
+let quickFrame = 0;
+function scheduleQuick() {
+  if (quickFrame) return;
+  quickFrame = setTimeout(() => { quickFrame = 0; if (S.quick) patchProse($("quick-body"), S.quick.answer); measureMini(); }, 50);
+}
+
+function quickDone(e) {
+  S.quick.done = true;
+  if (typeof e.text === "string" && e.text.length >= S.quick.answer.length) S.quick.answer = e.text;
+  clearTimeout(quickFrame);
+  quickFrame = 0;
+  if (e.error && !S.quick.answer) {
+    $("quick").classList.add("error");
+    $("quick-body").textContent = e.error;
+  } else {
+    patchProse($("quick-body"), S.quick.answer);
+    for (const c of $("quick-body").querySelectorAll(".cursor")) c.classList.remove("cursor");
+    $("quick-copy").hidden = false;
+    $("quick-chat").hidden = !S.quick.text;
+  }
+  measureMini();
+}
+
+function closeQuick() {
+  if (S.quick && !S.quick.done) post({ type: "quick_stop" });
+  S.quick = null;
+  $("quick").hidden = true;
+  measureMini();
+}
+
+function renderAway(list) {
+  S.away = list || [];
+  const box = $("away");
+  box.replaceChildren();
+  const working = (S.index.conversations || []).filter((c) => S.busy[c.id] && (!S.conv || c.id !== S.conv.id));
+  if (!S.away.length && !working.length) { box.hidden = true; measureMini(); return; }
+  const head = el("div", "away-head");
+  head.append(icon("spark"), el("span", null, S.away.length ? "While you were away" : "Still working"), el("div", "spacer"));
+  const x = el("button", "icon-button small");
+  x.title = "Dismiss";
+  x.append(icon("close"));
+  x.addEventListener("click", () => { post({ type: "away_seen" }); S.away = []; box.hidden = true; measureMini(); $("input").focus(); });
+  head.append(x);
+  box.append(head);
+  const row = (id, iconName, title, sub, when, cls) => {
+    const it = el("div", "away-item" + (cls ? " " + cls : ""));
+    const text = el("div");
+    text.append(el("div", "t", title));
+    if (sub) text.append(el("div", "s", sub));
+    it.append(icon(iconName), text, el("span", "w", when || ""));
+    it.addEventListener("click", () => {
+      S.away = S.away.filter((a) => a.conv !== id);
+      if (!S.away.length) post({ type: "away_seen" });
+      box.hidden = true;
+      setMini(false);
+      openChat(id);
+    });
+    box.append(it);
+  };
+  for (const a of S.away.slice().reverse())
+    row(a.conv, a.error ? "alert" : "check", a.title,
+        a.error ? a.error : clip(plainText(a.answer || ""), 180) + (a.helpers ? " · " + a.helpers + " helpers" : ""),
+        relTime(Math.floor((a.at || 0) / 1000)), a.error ? "error" : "");
+  for (const c of working) row(c.id, "retry", c.title, "Still working…", "");
+  box.hidden = false;
+  measureMini();
+}
+
+function setImageMode(on) {
+  S.imageMode = !!on;
+  $("image-mode").classList.toggle("on", S.imageMode);
+  $("input").placeholder = S.imageMode ? "Describe the image to create" : "Message Stillo Agent";
+}
+
+/* A picture from generate_image: found by its file name in the tool's result. */
+function generatedImage(result) {
+  if (!result || result.is_error) return null;
+  const m = /\b(img_[A-Za-z0-9_-]+\.(?:png|jpg|webp))\b/.exec(textOf(result.content !== undefined ? result.content : result.text));
+  if (!m) return null;
+  const file = m[1];
+  const fig = el("div", "gen-image");
+  const img = el("img");
+  img.src = "images/" + file;
+  img.alt = "Created image";
+  img.addEventListener("click", () => openLightbox(img.src));
+  img.addEventListener("load", () => { if (img.isConnected && nearBottom() !== null && $("scroller").scrollHeight - $("scroller").scrollTop - $("scroller").clientHeight < img.height + 160) toBottom(); });
+  const row = el("div", "row");
+  const b = (iconName, label, fn) => { const x = el("button", "text-button small"); x.append(icon(iconName), document.createTextNode(label)); x.addEventListener("click", fn); return x; };
+  row.append(b("save", "Save…", () => post({ type: "image_save", file })), b("copy", "Copy", () => post({ type: "image_copy", file })));
+  fig.append(img, row);
+  return fig;
+}
+
+function openLightbox(src) {
+  const lb = el("div");
+  lb.id = "lightbox";
+  const img = el("img");
+  img.src = src;
+  lb.append(img);
+  const close = () => { lb.remove(); document.removeEventListener("keydown", key, true); sendPanelRect(); };
+  const key = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); close(); } };
+  lb.addEventListener("click", close);
+  document.addEventListener("keydown", key, true);
+  document.body.append(lb);
+  sendPanelRect();
+}
+
 function wire() {
   hydrateIcons(document);
   const input = $("input");
@@ -1193,6 +1397,16 @@ function wire() {
   $("close").addEventListener("click", () => post({ type: "hide" }));
   $("backdrop").addEventListener("mousedown", () => post({ type: "hide" }));
   $("open-window").addEventListener("click", () => post({ type: "open_window" }));
+  $("expand").addEventListener("click", () => { setMini(false); $("input").focus(); });
+  $("image-mode").addEventListener("click", () => { setImageMode(!S.imageMode); $("input").focus(); });
+  $("sel-close").addEventListener("click", () => { hideSelection(); $("input").focus(); });
+  for (const b of document.querySelectorAll(".sel-actions button"))
+    b.addEventListener("click", () => { const t = S.sel; hideSelection(); openQuick(b.dataset.action, t); post({ type: "quick", action: b.dataset.action, text: t }); });
+  $("quick-close").addEventListener("click", () => { closeQuick(); $("input").focus(); });
+  $("quick-copy").addEventListener("click", () => { if (S.quick) { post({ type: "copy", text: S.quick.answer }); toast("Copied"); } });
+  $("quick-chat").addEventListener("click", () => { post({ type: "quick_to_chat" }); closeQuick(); setMini(false); });
+  new ResizeObserver(measureMini).observe($("composer-wrap"));
+  new ResizeObserver(measureMini).observe($("extras"));
   const header = $("header");
   header.addEventListener("mousedown", (ev) => {
     if (S.mode === "app" && ev.button === 0 && ev.detail === 1 && !ev.target.closest("button, select, input, a")) post({ type: "move_window" });

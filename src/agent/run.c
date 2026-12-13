@@ -67,6 +67,10 @@ static char *system_prompt(Conversation *c, gboolean subagent) {
         "- screen_* tools look at or control the person's own screen. They are limited by the person's access rules "
         "and often ask for approval; use them only when the task is about the person's own desktop.\n",
         date);
+    if (images_ready(NULL))
+        g_string_append(s, "- generate_image creates a picture from a description and shows it to the person in the "
+                           "chat. Write a detailed prompt (subject, style, composition, lighting). Don't repeat the "
+                           "picture in words afterwards; a short line is enough.\n");
     if (!subagent)
         g_string_append(s, "- delegate runs independent sub-tasks in parallel with sub-agents and returns their reports. "
                            "Use it when a task splits into parts that don't depend on each other.\n");
@@ -107,7 +111,10 @@ static void run_end(AgentRun *run, const char *error) {
         return;
     }
     store_save_conversation(run->conv);
-    if (!ui_visible() && !g_cancellable_is_cancelled(run->cancel)) ui_notify_done(run->conv, error);
+    if (!ui_visible() && !g_cancellable_is_cancelled(run->cancel)) {
+        away_add(run->conv, error);
+        ui_notify_done(run->conv, error);
+    }
     if (roots) g_hash_table_remove(roots, run->conv->id);
     ui_refresh_index();
     run_free(run);
@@ -367,6 +374,12 @@ static char *title_from(const char *text) {
 }
 
 void run_send(Conversation *c, const char *text, JsonArray *images) {
+    run_send_hinted(c, text, images, NULL);
+}
+
+/* hint is added to the system prompt of this one request, such as "make an image" from the composer's
+ * image button. */
+void run_send_hinted(Conversation *c, const char *text, JsonArray *images, const char *hint) {
     if (!roots) roots = g_hash_table_new(g_str_hash, g_str_equal);
     if (run_busy(c)) return;
     JsonArray *content = json_array_new();
@@ -403,6 +416,11 @@ void run_send(Conversation *c, const char *text, JsonArray *images) {
     run->cancel = g_cancellable_new();
     run->results = json_array_new();
     run->system = system_prompt(c, FALSE);
+    if (hint && *hint) {
+        char *with = g_strconcat(run->system, "\n", hint, "\n", NULL);
+        g_free(run->system);
+        run->system = with;
+    }
     g_hash_table_insert(roots, c->id, run);
     ui_refresh_index();
     start_turn(run);

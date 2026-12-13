@@ -64,6 +64,14 @@ JsonArray *tools_definitions(gboolean subagent) {
         add_tool(tools, "browser_screenshot", "Take a screenshot of the current page in your VM's browser.",
                  "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}");
     }
+    if (images_ready(NULL))
+        add_tool(tools, "generate_image", "Create a picture from a text description with the person's image model. "
+                 "The picture is shown to the person in the chat and saved on their computer.",
+                 "{\"type\":\"object\",\"properties\":{"
+                 "\"prompt\":{\"type\":\"string\",\"description\":\"A detailed description of the picture.\"},"
+                 "\"size\":{\"type\":\"string\",\"description\":\"WIDTHxHEIGHT, such as 1024x1024 or 1536x1024. "
+                 "Leave out for the person's default.\"}},"
+                 "\"required\":[\"prompt\"],\"additionalProperties\":false}");
     add_tool(tools, "screen_screenshot", "See the person's own screen. Depending on their access rules this needs "
              "their approval.",
              "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}");
@@ -630,6 +638,28 @@ static void screen_decided(AgentRun *run, gboolean yes, gpointer data) {
 
 void desktop_input(AgentRun *run, const char *tool_id, const char *name, JsonObject *input, ToolDone done); /* input.c */
 
+typedef struct {
+    AgentRun *run;
+    char *tool_id;
+    ToolDone done;
+} ImageCall;
+
+static void image_made(const char *name, const char *path, const char *error, gpointer data) {
+    ImageCall *c = data;
+    JsonNode *n = json_node_new(JSON_NODE_VALUE);
+    if (error) json_node_set_string(n, error);
+    else {
+        /* The chat finds the picture by its file name in this text (app.js, generatedImage). */
+        char *text = g_strdup_printf("Created the image %s and showed it to the person. It is saved at %s.", name, path);
+        json_node_set_string(n, text);
+        g_free(text);
+    }
+    audit_log(c->run->id, "generate_image", name ? name : NULL, error ? "failed" : "done");
+    c->done(c->run, c->tool_id, n, error != NULL);
+    g_free(c->tool_id);
+    g_free(c);
+}
+
 void tools_execute(AgentRun *run, const char *tool_id, const char *name, JsonObject *input, ToolDone done) {
     if (g_strcmp0(name, "run_command") == 0) {
         run_command(run, tool_id, input, done);
@@ -653,6 +683,17 @@ void tools_execute(AgentRun *run, const char *tool_id, const char *name, JsonObj
         g_free(mode);
     } else if (g_str_has_prefix(name, "screen_")) {
         desktop_input(run, tool_id, name, input, done);
+    } else if (g_strcmp0(name, "generate_image") == 0) {
+        ImageCall *c = g_new0(ImageCall, 1);
+        c->run = run;
+        c->tool_id = g_strdup(tool_id);
+        c->done = done;
+        const char *prompt = aj_str(input, "prompt");
+        if (!prompt || !*prompt) {
+            image_made(NULL, NULL, "The image needs a description (prompt).", c);
+            return;
+        }
+        images_generate(prompt, aj_str(input, "size"), run->cancel, image_made, c);
     } else {
         JsonNode *n = json_node_new(JSON_NODE_VALUE);
         char *msg = g_strdup_printf("There is no tool called %s.", name ? name : "(none)");
