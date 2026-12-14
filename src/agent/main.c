@@ -8,7 +8,9 @@
  *   stillo-agent --mcp SOCKET RUN TOKEN   the MCP server Claude Code starts (mcp.c) */
 #include "agent.h"
 #include <gtk/gtk.h>
+#include <errno.h>
 #include <string.h>
+#include <unistd.h>
 #include <webkit2/webkit2.h>
 #ifdef GDK_WINDOWING_WAYLAND
 #include <gdk/gdkwayland.h>
@@ -1249,12 +1251,66 @@ static void startup(GApplication *application, gpointer data) {
     if (s) g_signal_connect(s, "changed", G_CALLBACK(agent_settings_changed), NULL);
 }
 
+/* The agent keeps running between openings, so after a package upgrade the old program (and its old page and
+ * WebKit settings) would stay in use until the next login. When the binary on disk has been replaced and nothing
+ * is visible or running, the agent restarts itself as the new program and handles the request there. */
+static char *replaced_exe(void) {
+    char *link = g_file_read_link("/proc/self/exe", NULL);
+    if (!link || !g_str_has_suffix(link, " (deleted)")) {
+        g_free(link);
+        return NULL;
+    }
+    link[strlen(link) - strlen(" (deleted)")] = '\0';
+    if (!g_file_test(link, G_FILE_TEST_IS_EXECUTABLE)) {
+        g_free(link);
+        return NULL;
+    }
+    return link;
+}
+
+static gboolean any_run_busy(void) {
+    GPtrArray *list = store_conversations();
+    gboolean busy = FALSE;
+    for (guint i = 0; i < list->len && !busy; i++) busy = run_busy(g_ptr_array_index(list, i));
+    g_ptr_array_free(list, TRUE);
+    return busy;
+}
+
+static char **restart_argv;
+
+static gboolean restart_now(gpointer data) {
+    char *exe = data;
+    GDBusConnection *bus = g_application_get_dbus_connection(G_APPLICATION(app));
+    if (bus) g_dbus_connection_flush_sync(bus, NULL, NULL); /* let the caller get its reply first */
+    g_message("stillo-agent was upgraded; restarting as %s", exe);
+    execv(exe, restart_argv);
+    g_warning("could not restart stillo-agent: %s", g_strerror(errno));
+    g_free(exe);
+    g_clear_pointer(&restart_argv, g_strfreev);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean restart_if_upgraded(const char *what) {
+    if (restart_argv || ui_visible() || dialog_open || any_run_busy()) return restart_argv != NULL;
+    char *exe = replaced_exe();
+    if (!exe) return FALSE;
+    restart_argv = g_new0(char *, 3);
+    restart_argv[0] = g_strdup(exe);
+    restart_argv[1] = *what ? g_strdup(what) : NULL;
+    g_idle_add(restart_now, exe);
+    return TRUE;
+}
+
 static int command_line(GApplication *application, GApplicationCommandLine *cl, gpointer data) {
     (void)application;
     (void)data;
     int argc = 0;
     char **argv = g_application_command_line_get_arguments(cl, &argc);
     const char *what = argc > 1 ? argv[1] : "";
+    if (g_strcmp0(what, "--quit") != 0 && g_strcmp0(what, "--hide") != 0 && restart_if_upgraded(what)) {
+        g_strfreev(argv);
+        return 0;
+    }
     if (g_strcmp0(what, "--toggle") == 0) toggle();
     else if (g_strcmp0(what, "--show") == 0) ui_show();
     else if (g_strcmp0(what, "--window") == 0) show_app();
