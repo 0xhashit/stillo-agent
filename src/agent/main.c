@@ -1119,6 +1119,13 @@ static void image_models_done(JsonNode *models, const char *error, gpointer data
     reply_json(data, o);
 }
 
+static void complete_done(const char *text, const char *error, gpointer data) {
+    JsonObject *o = json_object_new();
+    json_object_set_string_member(o, "text", text ? text : "");
+    if (error) json_object_set_string_member(o, "error", error);
+    reply_json(data, o);
+}
+
 static void settings_call(GDBusConnection *c, const char *sender, const char *path, const char *iface, const char *method,
                           GVariant *params, GDBusMethodInvocation *inv, gpointer data) {
     (void)c;
@@ -1179,6 +1186,9 @@ static void settings_call(GDBusConnection *c, const char *sender, const char *pa
             g_strcmp0(action, "rewrite") == 0 || g_strcmp0(action, "summarize") == 0)
             quick_request(action, aj_str(req, "text"));
         reply_json(inv, json_object_new());
+    } else if (g_strcmp0(op, "complete") == 0) {
+        /* Another app's request, such as Stillo Notes' Summarize: {system, text} -> {text} or {text, error}. */
+        quick_complete(aj_str(req, "system"), aj_str(req, "text"), complete_done, inv);
     } else if (g_strcmp0(op, "image_models") == 0) {
         images_models(aj_str(req, "provider"), image_models_done, inv);
     } else {

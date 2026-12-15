@@ -248,3 +248,74 @@ JsonNode *away_json(void) {
 void away_clear(void) {
     g_clear_pointer(&away, json_array_unref);
 }
+
+/* ---------------------------------------------------------------- answers for other apps */
+
+/* One model turn for another app, such as Stillo Notes summarizing a note. The answer goes back to the caller
+ * instead of the overlay, and several requests can run at once. */
+typedef struct {
+    AgentRun run; /* first, so the callbacks' AgentRun is the request */
+    GString *answer;
+    char *system;
+    void (*done)(const char *text, const char *error, gpointer data);
+    gpointer data;
+} Completion;
+
+static void c_text(AgentRun *run, const char *delta) {
+    g_string_append(((Completion *)run)->answer, delta);
+}
+
+static void c_finished(AgentRun *run, JsonArray *content, const char *stop, const char *error) {
+    (void)stop;
+    Completion *c = (Completion *)run;
+    if (!c->answer->len && content) {
+        for (guint i = 0; i < json_array_get_length(content); i++) {
+            JsonObject *b = json_array_get_object_element(content, i);
+            if (g_strcmp0(aj_str(b, "type"), "text") == 0 && aj_str(b, "text")) g_string_append(c->answer, aj_str(b, "text"));
+        }
+    }
+    c->done(c->answer->str, error, c->data);
+    g_string_free(c->answer, TRUE);
+    g_clear_object(&c->run.cancel);
+    g_free(c->run.id);
+    g_free(c->system);
+    g_free(c);
+}
+
+static const TurnCallbacks completion_callbacks = {c_text, q_thinking, q_tool, c_finished};
+
+void quick_complete(const char *system, const char *text, void (*done)(const char *, const char *, gpointer),
+                    gpointer data) {
+    Provider *p = provider_current();
+    char *why = NULL;
+    if (!text || !*text) {
+        done("", "There is no text to work on.", data);
+        return;
+    }
+    if (!p || !provider_ready(p, &why)) {
+        done("", why ? why : "Connect a model in Settings > Agent first.", data);
+        g_free(why);
+        return;
+    }
+    Completion *c = g_new0(Completion, 1);
+    c->answer = g_string_new(NULL);
+    c->system = g_strdup(system && *system ? system : "Answer briefly.");
+    c->done = done;
+    c->data = data;
+    c->run.id = g_strdup("complete");
+    c->run.cancel = g_cancellable_new();
+    JsonArray *messages = json_array_new();
+    JsonObject *m = json_object_new();
+    json_object_set_string_member(m, "role", "user");
+    JsonArray *content = json_array_new();
+    JsonObject *b = json_object_new();
+    json_object_set_string_member(b, "type", "text");
+    json_object_set_string_member(b, "text", text);
+    json_array_add_object_element(content, b);
+    json_object_set_array_member(m, "content", content);
+    json_array_add_object_element(messages, m);
+    JsonArray *tools = json_array_new();
+    provider_stream_turn(p, p->model, c->system, messages, tools, c->run.cancel, &c->run, &completion_callbacks);
+    json_array_unref(tools);
+    json_array_unref(messages);
+}

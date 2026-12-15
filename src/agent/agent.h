@@ -225,6 +225,9 @@ void quick_start(const char *action, const char *text);
 void quick_stop(void);
 /* Keeps the last quick answer as a new chat and opens it. */
 void quick_to_chat(void);
+/* One model turn for another app (Stillo Notes): system instructions and text in, the answer to done(). */
+void quick_complete(const char *system, const char *text, void (*done)(const char *text, const char *error, gpointer data),
+                    gpointer data);
 char *translate_language(void); /* the target, never empty */
 /* While the agent was hidden: chats that finished, for the summary shown when it opens again. */
 void away_add(Conversation *c, const char *error);

@@ -2,38 +2,103 @@
 # Stillo Agent's speech recognizer: reads 16 kHz mono 16-bit samples on stdin and prints
 # {"partial": "..."} while someone speaks and {"text": "..."} for each finished phrase.
 # Runs inside the private Vosk environment that Settings > Agent sets up.
+# With a speaker model as second argument (vosk-model-spk-0.4), each finished phrase also carries a voice
+# fingerprint: {"text": "...", "spk": [128 numbers], "spk_frames": N} (Stillo Notes tells speakers apart with it).
+# With STILLO_VOSK_AUDIO_DIR set, each finished phrase's audio is also saved there as a WAV file and named in
+# "audio": Stillo Notes hands it to Whisper for a punctuated version.
 import json
+import os
 import sys
+import wave
 
 from vosk import KaldiRecognizer, Model, SetLogLevel
 
+try:
+    from vosk import SpkModel
+except ImportError:  # an old Vosk: no fingerprints
+    SpkModel = None
+
 
 def main():
-    if len(sys.argv) != 2:
-        print("usage: stillo-agent-vosk MODEL_DIR", file=sys.stderr)
+    if len(sys.argv) not in (2, 3):
+        print("usage: stillo-agent-vosk MODEL_DIR [SPEAKER_MODEL_DIR]", file=sys.stderr)
         return 2
     SetLogLevel(-1)
     recognizer = KaldiRecognizer(Model(sys.argv[1]), 16000)
+    if len(sys.argv) == 3 and SpkModel is not None:
+        recognizer.SetSpkModel(SpkModel(sys.argv[2]))
+    audio = Audio(os.environ.get("STILLO_VOSK_AUDIO_DIR"))
+    if audio.dir:
+        recognizer.SetWords(True)
     last_partial = ""
     stdin = sys.stdin.buffer
     while True:
         data = stdin.read(4000)
         if not data:
             break
+        audio.add(data)
         if recognizer.AcceptWaveform(data):
-            text = json.loads(recognizer.Result()).get("text", "")
-            if text:
-                print(json.dumps({"text": text}), flush=True)
+            emit(json.loads(recognizer.Result()), audio)
             last_partial = ""
         else:
             partial = json.loads(recognizer.PartialResult()).get("partial", "")
             if partial and partial != last_partial:
                 print(json.dumps({"partial": partial}), flush=True)
                 last_partial = partial
-    text = json.loads(recognizer.FinalResult()).get("text", "")
-    if text:
-        print(json.dumps({"text": text}), flush=True)
+    emit(json.loads(recognizer.FinalResult()), audio)
     return 0
+
+
+class Audio:
+    """The last minute of audio, so a phrase can be cut out by its word times."""
+
+    RATE = 16000 * 2  # bytes a second
+
+    def __init__(self, directory):
+        self.dir = directory if directory and os.path.isdir(directory) else None
+        self.buf = bytearray()
+        self.start = 0  # stream offset of buf[0], in bytes
+        self.count = 0
+
+    def add(self, data):
+        if not self.dir:
+            return
+        self.buf += data
+        extra = len(self.buf) - 60 * self.RATE
+        if extra > 0:
+            del self.buf[:extra]
+            self.start += extra
+
+    def save(self, words):
+        if not self.dir or not words:
+            return None
+        a = max(0, int((words[0].get("start", 0) - 0.3) * self.RATE) & ~1)
+        z = int((words[-1].get("end", 0) + 0.4) * self.RATE) & ~1
+        a, z = max(a, self.start) - self.start, min(z - self.start, len(self.buf))
+        if z - a < self.RATE // 4:
+            return None
+        self.count += 1
+        path = os.path.join(self.dir, "phrase-%d-%d.wav" % (os.getpid(), self.count))
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(bytes(self.buf[a:z]))
+        return path
+
+
+def emit(result, audio=None):
+    text = result.get("text", "")
+    if not text:
+        return
+    line = {"text": text}
+    if "spk" in result:
+        line["spk"] = [round(x, 5) for x in result["spk"]]
+        line["spk_frames"] = result.get("spk_frames", 0)
+    path = audio.save(result.get("result")) if audio else None
+    if path:
+        line["audio"] = path
+    print(json.dumps(line), flush=True)
 
 
 if __name__ == "__main__":
