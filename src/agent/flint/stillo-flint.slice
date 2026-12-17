@@ -1,0 +1,14 @@
+# All FlintVM commands that stillo-flint starts run in this slice, so together they can never use more than this.
+# Each command's own service has the same caps (FlintVM's doctor needs them finite on its delegated parent).
+# To change them: systemctl --user edit stillo-flint.slice, and STILLO_FLINT_MEMORY/_CPUS/_TASKS in
+# ~/.config/stillo/flint.env for the per-command caps.
+[Unit]
+Description=Stillo Agent's FlintVM computer (bounded)
+Documentation=man:systemd.slice(5)
+
+[Slice]
+MemoryHigh=4608M
+MemoryMax=5G
+MemorySwapMax=0
+CPUQuota=200%
+TasksMax=768

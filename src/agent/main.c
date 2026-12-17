@@ -562,6 +562,8 @@ static void handle(JsonObject *m) {
             if (pointer) gdk_device_get_position(pointer, NULL, &x, &y);
             gtk_window_begin_move_drag(GTK_WINDOW(app_window), 1, x, y, gtk_get_current_event_time());
         }
+    } else if (g_strcmp0(type, "minimize_window") == 0) {
+        if (mode == MODE_APP && app_window) gtk_window_iconify(GTK_WINDOW(app_window));
     } else if (g_strcmp0(type, "maximize_window") == 0) {
         if (mode == MODE_APP && app_window) {
             if (gtk_window_is_maximized(GTK_WINDOW(app_window))) gtk_window_unmaximize(GTK_WINDOW(app_window));
@@ -901,6 +903,14 @@ static gboolean app_window_closed(GtkWidget *w, GdkEvent *e, gpointer data) {
     return TRUE;
 }
 
+static gboolean app_window_state(GtkWidget *w, GdkEventWindowState *e, gpointer data) {
+    (void)w;
+    (void)data;
+    if (e->changed_mask & GDK_WINDOW_STATE_MAXIMIZED)
+        ui_event("window_state", "maximized", e->new_window_state & GDK_WINDOW_STATE_MAXIMIZED ? "1" : "0", NULL);
+    return FALSE;
+}
+
 static void build_app_window(void) {
     app_window = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(app_window), "Stillo Agent");
@@ -920,6 +930,7 @@ static void build_app_window(void) {
     gtk_window_set_default_size(GTK_WINDOW(app_window), 1180, 800);
     gtk_window_set_position(GTK_WINDOW(app_window), GTK_WIN_POS_CENTER);
     g_signal_connect(app_window, "delete-event", G_CALLBACK(app_window_closed), NULL);
+    g_signal_connect(app_window, "window-state-event", G_CALLBACK(app_window_state), NULL);
 }
 
 static void build_window(void) {

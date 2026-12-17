@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Stillo</vendor>
+  <action id="org.stillo.agent.flint-storage">
+    <description>Set up storage for the agent's computer</description>
+    <message>Authentication is needed to create a fixed-size storage file for the agent's computer (FlintVM) and mount it at /srv/stillo/flint</message>
+    <icon_name>computer</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/stillo-flint-setup</annotate>
+  </action>
+</policyconfig>

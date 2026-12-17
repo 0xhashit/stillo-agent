@@ -59,7 +59,19 @@ const ICONS = {
   save: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/>',
 };
 
+/* The window controls of the popped-out window: Adwaita's own glyphs (16 px, filled), as on every Stillo window. */
+const WINDOW_ICONS = {
+  "win-minimize": '<path d="M4 10h8v2H4z"/>',
+  "win-maximize": '<path d="M4 4v8h8V4zm2 2h4v4H6z"/>',
+  "win-restore": '<path d="M5 5v6h6V5zm2 2h2v2H7z"/>',
+  "win-close": '<path d="M4 4h1.03c.25.01.51.13.69.31L8 6.59l2.31-2.28c.27-.23.45-.3.69-.31h1v1c0 .29-.04.55-.25.75L9.47 8.03l2.25 2.25c.19.19.28.45.28.72v1h-1c-.27 0-.53-.09-.72-.28L8 9.44l-2.28 2.28c-.19.19-.45.28-.72.28H4v-1c0-.27.09-.53.28-.72l2.28-2.25-2.28-2.28C4.07 5.55 3.98 5.28 4 5z"/>',
+};
+
 function iconUrl(name) {
+  if (WINDOW_ICONS[name]) {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="black">' + WINDOW_ICONS[name] + "</svg>";
+    return 'url("data:image/svg+xml;utf8,' + encodeURIComponent(svg) + '")';
+  }
   const body = ICONS[name] || ICONS.tool;
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" ' +
               'stroke-linecap="round" stroke-linejoin="round">' + body + "</svg>";
@@ -147,8 +159,24 @@ function applyTheme(e) {
 function setMode(mode) {
   S.mode = mode;
   document.body.classList.toggle("app", mode === "app");
-  $("open-window").hidden = mode === "app";
-  $("close").title = mode === "app" ? "Close" : "Close (Esc)";
+  const app = mode === "app";
+  $("open-window").hidden = app;
+  /* The popped-out window gets Stillo's usual minimize, maximize and close on the right. */
+  $("win-minimize").hidden = !app;
+  $("win-maximize").hidden = !app;
+  const close = $("close");
+  close.className = app ? "titlebutton" : "icon-button";
+  close.title = app ? "Close" : "Close (Esc)";
+  const glyph = close.querySelector(".icon");
+  glyph.dataset.icon = app ? "win-close" : "close";
+  glyph.style.setProperty("--icon", iconUrl(glyph.dataset.icon));
+}
+
+function setMaximized(on) {
+  const b = $("win-maximize"), glyph = b.querySelector(".icon");
+  b.title = on ? "Restore" : "Maximize";
+  glyph.dataset.icon = on ? "win-restore" : "win-maximize";
+  glyph.style.setProperty("--icon", iconUrl(glyph.dataset.icon));
 }
 
 /* A quick question after a break starts fresh: the overlay opens on a new chat when the last one sat idle
@@ -1002,6 +1030,7 @@ function onEvent(e) {
   switch (e.type) {
     case "theme": applyTheme(e); break;
     case "shown": shown(e); break;
+    case "window_state": setMaximized(e.maximized === "1"); break;
     case "hidden": document.body.classList.remove("shown"); closeMenu(); S.hiddenAt = Date.now(); break;
     case "providers": S.providers = e.providers || { providers: [] }; renderModels(); break;
     case "status":
@@ -1395,6 +1424,8 @@ function wire() {
   $("new-project").addEventListener("click", () => projectSheet(null));
   $("open-settings").addEventListener("click", () => post({ type: "open_settings" }));
   $("close").addEventListener("click", () => post({ type: "hide" }));
+  $("win-minimize").addEventListener("click", () => post({ type: "minimize_window" }));
+  $("win-maximize").addEventListener("click", () => post({ type: "maximize_window" }));
   $("backdrop").addEventListener("mousedown", () => post({ type: "hide" }));
   $("open-window").addEventListener("click", () => post({ type: "open_window" }));
   $("expand").addEventListener("click", () => { setMini(false); $("input").focus(); });

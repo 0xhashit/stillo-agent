@@ -1,0 +1,346 @@
+#!/usr/bin/env bash
+# stillo-flint-setup: set up this computer so `flint doctor` passes for the Stillo Agent's FlintVM computer.
+#
+#   stillo-flint-setup [all]     everything below, asking for the administrator password once for the storage step
+#   stillo-flint-setup status    what is set up and what is missing (changes nothing)
+#   stillo-flint-setup storage   (as root, through pkexec or sudo) create and mount the bounded storage image
+#   stillo-flint-setup artifacts download and verify Firecracker and its guest kernel into the bounded storage
+#   stillo-flint-setup config    write FlintVM's host policy and ~/.config/stillo/flint.env
+#   stillo-flint-setup images    download the Debian 12 cloud image the agent's VM is built from, checked
+#                                against Debian's published SHA512SUMS, and pin it for flint
+#   stillo-flint-setup network on|off
+#                                grant or withdraw Internet and LAN access for the VM (off by default)
+#
+# What each doctor item needs, and what this does about it:
+#   aggregate-resources, cgroup-launch: run flint through stillo-flint, which puts it in a delegated, capped
+#     systemd user service inside stillo-flint.slice (5 GiB RAM, no swap, 2 CPUs, 768 tasks by default).
+#   bounded-storage: a fixed-size ext4 image (/var/lib/stillo/flint-storage.img, 12 GiB by default) mounted at
+#     /srv/stillo/flint by srv-stillo-flint.mount; FLINT_HOME lives on it, and storageLimit matches its size.
+#   Firecracker VMM, guest-kernel: Firecracker from its official GitHub release, checked against the checksum
+#     published with that release and against the pins below; the 6.1 guest kernel from Firecracker's CI bucket,
+#     checked against the pin FlintVM recorded for its desktop acceptance tests (capsl docs/validation-vm.md).
+#   Building the VM (not a doctor item): flint builds the agent's Debian desktop from Debian's cloud image but
+#     refuses it without a SHA-256 pin (FLINT_DEBIAN_BOOTSTRAP_SHA256). This takes a dated image from
+#     cdimage.debian.org, checks it against Debian's SHA512SUMS, and pins that exact file and URL.
+#   network-policy: never granted automatically. `stillo-flint-setup network on` writes the grant.
+set -euo pipefail
+
+STORAGE_IMAGE=/var/lib/stillo/flint-storage.img
+STORAGE_ROOT=/srv/stillo/flint
+MOUNT_UNIT=srv-stillo-flint.mount
+SIZE_GIB=${STILLO_FLINT_STORAGE_GIB:-12}
+HEADROOM_GIB=16
+
+FC_VERSION=1.17.0 # the version FlintVM is built and tested against
+FC_URL=https://github.com/firecracker-microvm/firecracker/releases/download/v$FC_VERSION/firecracker-v$FC_VERSION-x86_64.tgz
+FC_ARCHIVE_SHA256=06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558
+FC_BINARY_SHA256=99ad0f5cd0514a88aad0e9ae8cfdb3cc3b4ab9d190e1194602406c786b5de7a5
+KERNEL_URL=https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261016-5732b8331e1e-0/x86_64/vmlinux-6.1.188
+KERNEL_SHA256=c16288854c798ded46c45b3ccab4bc85b8041552ab50f899fecbad550a641e92
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'stillo-flint-setup: %s\n' "$*" >&2; exit 1; }
+
+user_home_paths() {
+  CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/stillo
+  ENV_FILE=$CONFIG_DIR/flint.env
+  FLINT_HOME_DIR=$STORAGE_ROOT/home
+}
+
+mounted() { mountpoint -q "$STORAGE_ROOT"; }
+
+# ---- storage (root) ----
+
+storage() {
+  [[ $EUID == 0 ]] || die 'the storage step needs root: run "stillo-flint-setup" (it asks for the password) or "sudo stillo-flint-setup storage".'
+  local uid=${PKEXEC_UID:-${SUDO_UID:-}}
+  [[ -n $uid && $uid != 0 ]] || die 'run the storage step through pkexec or sudo from your own account.'
+  local gid
+  gid=$(id -g -- "$(id -nu -- "$uid")")
+  [[ $SIZE_GIB =~ ^[0-9]+$ ]] && (( SIZE_GIB >= 4 && SIZE_GIB <= 256 )) || die 'STILLO_FLINT_STORAGE_GIB must be 4 to 256.'
+
+  if [[ -L $STORAGE_IMAGE ]]; then die "refusing a symlink at $STORAGE_IMAGE"; fi
+  if [[ ! -e $STORAGE_IMAGE ]]; then
+    install -d -m 0755 -o root -g root /var/lib/stillo
+    local avail
+    avail=$(df -B1 --output=avail /var/lib/stillo | tail -1 | tr -d ' ')
+    (( avail >= (SIZE_GIB + HEADROOM_GIB) * 1024 * 1024 * 1024 )) ||
+      die "need $((SIZE_GIB + HEADROOM_GIB)) GiB free on /var/lib ($SIZE_GIB GiB image plus $HEADROOM_GIB GiB headroom)."
+    say "Creating a $SIZE_GIB GiB storage image at $STORAGE_IMAGE"
+    # fallocate reserves the space now, so the image can never run the system disk full later.
+    fallocate -l "${SIZE_GIB}G" "$STORAGE_IMAGE"
+    chmod 0600 "$STORAGE_IMAGE"
+    mkfs.ext4 -q -m 0 -E nodiscard -L stillo-flint "$STORAGE_IMAGE"
+  else
+    say "Using the existing storage image $STORAGE_IMAGE (not reformatted)"
+  fi
+  if [[ -e $STORAGE_ROOT && ! -d $STORAGE_ROOT ]] || [[ -L $STORAGE_ROOT ]]; then die "refusing $STORAGE_ROOT: not a plain directory"; fi
+  install -d -m 0755 -o root -g root /srv/stillo
+  [[ -d $STORAGE_ROOT ]] || install -d -m 0755 -o root -g root "$STORAGE_ROOT"
+  systemctl daemon-reload
+  systemctl enable --now "$MOUNT_UNIT"
+  mountpoint -q "$STORAGE_ROOT" || die "$STORAGE_ROOT did not mount"
+  # The volume root stays root-owned; FlintVM's home on it belongs to the user.
+  chown root:root "$STORAGE_ROOT"
+  chmod 0755 "$STORAGE_ROOT"
+  if [[ ! -d $STORAGE_ROOT/home ]]; then
+    install -d -m 0700 -o "$uid" -g "$gid" "$STORAGE_ROOT/home"
+  fi
+  say "Bounded storage is mounted at $STORAGE_ROOT and comes back after a reboot."
+}
+
+# ---- artifacts (user) ----
+
+fetch() {
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 15 --max-time 1800 --speed-limit 1024 --speed-time 60 \
+    --max-filesize 536870912 --output "$2" "$1"
+}
+check() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
+
+publish() { # source dest pin mode
+  local source=$1 dest=$2 pin=$3 mode=$4
+  [[ -L $dest ]] && die "refusing a symlink at $dest"
+  if [[ -e $dest ]]; then
+    check "$pin" "$dest" && return
+    die "$dest exists but does not match its pin; move it away and run this again."
+  fi
+  install -d -m 0755 "$(dirname -- "$dest")"
+  chmod "$mode" "$source"
+  mv -- "$source" "$dest"
+}
+
+artifacts() {
+  [[ $EUID != 0 ]] || die 'run the artifacts step as your normal user.'
+  [[ $(uname -m) == x86_64 ]] || die 'the pinned Firecracker and kernel are for x86_64 only.'
+  mounted || die "the bounded storage is not mounted at $STORAGE_ROOT yet; run stillo-flint-setup first."
+  user_home_paths
+  local data=$FLINT_HOME_DIR/data vmm=$FLINT_HOME_DIR/data/lib/firecracker kernel=$FLINT_HOME_DIR/data/vm/kernel/amd64/vmlinux
+  if [[ -e $vmm ]] && check "$FC_BINARY_SHA256" "$vmm" && [[ -e $kernel ]] && check "$KERNEL_SHA256" "$kernel"; then
+    say 'Firecracker and the guest kernel are already in place and verified.'
+    return
+  fi
+  install -d -m 0700 "$data"
+  local stage
+  stage=$(mktemp -d "$data/.stillo-artifacts.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' RETURN
+  if ! { [[ -e $vmm ]] && check "$FC_BINARY_SHA256" "$vmm"; }; then
+    say "Downloading Firecracker $FC_VERSION from its GitHub release"
+    fetch "$FC_URL" "$stage/firecracker.tgz"
+    fetch "$FC_URL.sha256.txt" "$stage/firecracker.tgz.sha256.txt"
+    # The checksum published with the release, then our own pin of the same archive and binary.
+    local published
+    published=$(awk 'NR == 1 { print $1 }' "$stage/firecracker.tgz.sha256.txt")
+    [[ $published == "$FC_ARCHIVE_SHA256" ]] || die "the release's published checksum ($published) is not the expected one; stopping."
+    check "$published" "$stage/firecracker.tgz" || die 'the downloaded Firecracker archive does not match its published checksum.'
+    tar -xOzf "$stage/firecracker.tgz" "release-v$FC_VERSION-x86_64/firecracker-v$FC_VERSION-x86_64" > "$stage/firecracker"
+    tar -xOzf "$stage/firecracker.tgz" "release-v$FC_VERSION-x86_64/SHA256SUMS" > "$stage/SHA256SUMS"
+    grep -qx "$FC_BINARY_SHA256  ./firecracker-v$FC_VERSION-x86_64" "$stage/SHA256SUMS" ||
+      die "the release's SHA256SUMS does not list the expected Firecracker binary."
+    check "$FC_BINARY_SHA256" "$stage/firecracker" || die 'the extracted Firecracker binary does not match its checksum.'
+    publish "$stage/firecracker" "$vmm" "$FC_BINARY_SHA256" 0755
+    say "Firecracker $FC_VERSION verified and installed."
+  fi
+  if ! { [[ -e $kernel ]] && check "$KERNEL_SHA256" "$kernel"; }; then
+    say 'Downloading the guest kernel (Linux 6.1) from Firecracker CI'
+    fetch "$KERNEL_URL" "$stage/vmlinux"
+    check "$KERNEL_SHA256" "$stage/vmlinux" || die 'the downloaded kernel does not match its pin.'
+    publish "$stage/vmlinux" "$kernel" "$KERNEL_SHA256" 0600
+    say 'Guest kernel verified and installed.'
+  fi
+}
+
+# ---- config (user) ----
+
+write_env() {
+  install -d -m 0700 "$CONFIG_DIR"
+  local tmp
+  tmp=$(mktemp "$CONFIG_DIR/.flint.env.XXXXXXXX")
+  {
+    say '# Written by stillo-flint-setup. stillo-flint reads these KEY=value lines (it does not run this file).'
+    say "FLINT_HOME=$FLINT_HOME_DIR"
+    say "FLINT_FIRECRACKER_BINARY_SHA256=$FC_BINARY_SHA256"
+    say "FLINT_FC_KERNEL_SHA256=$KERNEL_SHA256"
+    # Keep budgets someone changed by hand.
+    if [[ -r $ENV_FILE ]]; then grep -E '^(STILLO_FLINT_(MEMORY|CPUS|TASKS)|FLINT_DEBIAN_BOOTSTRAP_(URL|SHA256))=' "$ENV_FILE" || true; fi
+  } > "$tmp"
+  chmod 0600 "$tmp"
+  mv -- "$tmp" "$ENV_FILE"
+}
+
+config() {
+  [[ $EUID != 0 ]] || die 'run the config step as your normal user.'
+  mounted || die "the bounded storage is not mounted at $STORAGE_ROOT yet; run stillo-flint-setup first."
+  user_home_paths
+  install -d -m 0700 "$FLINT_HOME_DIR/config" "$FLINT_HOME_DIR/config/environments" "$FLINT_HOME_DIR/data"
+  local policy=$FLINT_HOME_DIR/config/config.yaml
+  local blocks size_gib
+  blocks=$(stat -f -c '%b %S' "$STORAGE_ROOT")
+  size_gib=$(( ( ${blocks% *} * ${blocks#* } + (1 << 30) - 1 ) >> 30 ))
+  if [[ ! -e $policy ]]; then
+    cat > "$policy" <<POLICY
+# FlintVM host policy for the Stillo Agent's computer, written by stillo-flint-setup.
+# storageLimit is the size of the bounded volume at $STORAGE_ROOT; doctor checks that it is not larger.
+storageRoot: $STORAGE_ROOT
+storageLimit: ${size_gib}G
+resourceLimits:
+  memory: 4G
+  cpus: 2
+  pids: 512
+desktopLimits:
+  maxDuration: 8h
+  idleTimeout: 10m
+# Internet and LAN access for VMs. Off until you choose otherwise: stillo-flint-setup network on
+allowUnrestrictedNetwork: false
+networkMode: none
+POLICY
+    chmod 0600 "$policy"
+    say "Wrote FlintVM's host policy: $policy"
+  else
+    say "Keeping the existing host policy: $policy"
+  fi
+  # Bring over environments made with plain flint (for example ai-workbench), without overwriting.
+  local old=${XDG_CONFIG_HOME:-$HOME/.config}/capsl/environments f
+  if [[ -d $old ]]; then
+    for f in "$old"/*.yaml "$old"/*.yml; do
+      [[ -f $f && ! -L $f ]] || continue
+      [[ -e $FLINT_HOME_DIR/config/environments/${f##*/} ]] || cp -- "$f" "$FLINT_HOME_DIR/config/environments/"
+    done
+  fi
+  write_env
+  say "Wrote $ENV_FILE"
+}
+
+# ---- base image (user) ----
+
+DEBIAN_CLOUD=https://cdimage.debian.org/images/cloud/bookworm
+
+set_env() { # KEY VALUE: replace or add one line in flint.env
+  local tmp
+  tmp=$(mktemp "$CONFIG_DIR/.flint.env.XXXXXXXX")
+  { grep -v "^$1=" "$ENV_FILE" 2>/dev/null || true; printf '%s=%s\n' "$1" "$2"; } > "$tmp"
+  chmod 0600 "$tmp"
+  mv -- "$tmp" "$ENV_FILE"
+}
+
+images() {
+  [[ $EUID != 0 ]] || die 'run the images step as your normal user.'
+  mounted || die "the bounded storage is not mounted at $STORAGE_ROOT yet; run stillo-flint-setup first."
+  user_home_paths
+  [[ -r $ENV_FILE ]] || die 'run stillo-flint-setup config first.'
+  local cache=$FLINT_HOME_DIR/data/cache/debian file=debian-12-generic-amd64.tar.xz pin
+  pin=$(sed -n 's/^FLINT_DEBIAN_BOOTSTRAP_SHA256=//p' "$ENV_FILE")
+  if [[ -n $pin && -f $cache/$file ]] && check "$pin" "$cache/$file"; then
+    say 'The Debian 12 cloud image is already in place and pinned.'
+    return
+  fi
+  [[ -L $cache/$file ]] && die "refusing a symlink at $cache/$file"
+  install -d -m 0755 "$cache"
+  local stage
+  stage=$(mktemp -d "$FLINT_HOME_DIR/data/.stillo-images.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' RETURN
+  # The newest dated build, so the pinned URL keeps naming the same file (the "latest" link moves).
+  fetch "$DEBIAN_CLOUD/" "$stage/index.html"
+  local build
+  build=$(grep -oE 'href="[0-9]{8}-[0-9]+/"' "$stage/index.html" | sed 's/href="//; s/\/"//' | sort | tail -1)
+  [[ -n $build ]] || die 'could not find a dated Debian 12 cloud image build.'
+  local name=debian-12-generic-amd64-$build.tar.xz
+  fetch "$DEBIAN_CLOUD/$build/SHA512SUMS" "$stage/SHA512SUMS"
+  local sha512
+  sha512=$(awk -v n="$name" '$2 == n { print $1 }' "$stage/SHA512SUMS")
+  [[ $sha512 =~ ^[0-9a-f]{128}$ ]] || die "Debian's SHA512SUMS does not list $name."
+  say "Downloading the Debian 12 cloud image ($build, about 250 MB)"
+  fetch "$DEBIAN_CLOUD/$build/$name" "$stage/$file"
+  printf '%s  %s\n' "$sha512" "$stage/$file" | sha512sum --check --status ||
+    die "the downloaded image does not match Debian's published SHA512SUMS."
+  # flint pins with SHA-256: this is the digest of the file that just matched Debian's published SHA-512.
+  local sha256
+  sha256=$(sha256sum "$stage/$file" | awk '{ print $1 }')
+  chmod 0644 "$stage/$file"
+  rm -f -- "$cache/$file"
+  mv -- "$stage/$file" "$cache/$file"
+  set_env FLINT_DEBIAN_BOOTSTRAP_URL "$DEBIAN_CLOUD/$build/$name"
+  set_env FLINT_DEBIAN_BOOTSTRAP_SHA256 "$sha256"
+  say "Debian 12 cloud image $build verified and pinned."
+}
+
+network() {
+  user_home_paths
+  local policy=$FLINT_HOME_DIR/config/config.yaml value
+  [[ -f $policy ]] || die 'run stillo-flint-setup first.'
+  case ${1:-} in
+    on) value=true ;;
+    off) value=false ;;
+    *) die 'usage: stillo-flint-setup network on|off' ;;
+  esac
+  if grep -q '^allowUnrestrictedNetwork:' "$policy"; then
+    sed -i "s/^allowUnrestrictedNetwork:.*/allowUnrestrictedNetwork: $value/" "$policy"
+  else
+    printf 'allowUnrestrictedNetwork: %s\n' "$value" >> "$policy"
+  fi
+  if [[ $value == true ]]; then
+    say 'VMs may now reach the Internet, your LAN and this host'"'"'s interfaces. Published ports still need allowedPorts.'
+  else
+    say 'VMs have no Internet or LAN access.'
+  fi
+}
+
+status() {
+  user_home_paths
+  local ok=1
+  if mounted; then say "OK   bounded storage mounted at $STORAGE_ROOT"; else say "--   bounded storage: not mounted at $STORAGE_ROOT"; ok=0; fi
+  if systemctl --user cat stillo-flint.slice >/dev/null 2>&1; then say 'OK   stillo-flint.slice (resource caps) installed'; else say '--   stillo-flint.slice not found'; ok=0; fi
+  if [[ -r $ENV_FILE ]]; then say "OK   $ENV_FILE"; else say "--   $ENV_FILE missing"; ok=0; fi
+  local vmm=$FLINT_HOME_DIR/data/lib/firecracker kernel=$FLINT_HOME_DIR/data/vm/kernel/amd64/vmlinux
+  if [[ -r $vmm ]] && check "$FC_BINARY_SHA256" "$vmm"; then say "OK   Firecracker $FC_VERSION verified"; else say '--   Firecracker not installed'; ok=0; fi
+  if [[ -r $kernel ]] && check "$KERNEL_SHA256" "$kernel"; then say 'OK   guest kernel verified'; else say '--   guest kernel not installed'; ok=0; fi
+  local pin
+  pin=$(sed -n 's/^FLINT_DEBIAN_BOOTSTRAP_SHA256=//p' "$ENV_FILE" 2>/dev/null)
+  if [[ -n $pin && -r $FLINT_HOME_DIR/data/cache/debian/debian-12-generic-amd64.tar.xz ]] &&
+     check "$pin" "$FLINT_HOME_DIR/data/cache/debian/debian-12-generic-amd64.tar.xz"; then
+    say 'OK   Debian 12 cloud image verified and pinned'
+  else
+    say '--   Debian 12 cloud image for the VM not pinned'; ok=0
+  fi
+  local policy=$FLINT_HOME_DIR/config/config.yaml
+  if [[ -r $policy ]] && grep -q '^allowUnrestrictedNetwork: true' "$policy"; then
+    say 'on   Internet and LAN access for VMs'
+  else
+    say 'off  Internet and LAN access for VMs (stillo-flint-setup network on)'
+  fi
+  (( ok ))
+}
+
+all() {
+  [[ $EUID != 0 ]] || die 'run stillo-flint-setup as your normal user; it asks for the administrator password itself.'
+  command -v flint >/dev/null || die 'FlintVM (the flint program) is not installed.'
+  if ! mounted; then
+    say 'The storage step needs administrator rights (it creates an image file under /var/lib and a mount).'
+    local self
+    self=$(readlink -f -- "${BASH_SOURCE[0]}")
+    if [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] && command -v pkexec >/dev/null; then
+      pkexec "$self" storage
+    else
+      sudo "$self" storage
+    fi
+  fi
+  systemctl --user daemon-reload
+  artifacts
+  config
+  images
+  say ''
+  say 'Checking with flint doctor:'
+  stillo-flint doctor --backend firecracker
+}
+
+case ${1:-all} in
+  all) all ;;
+  status) status ;;
+  storage) storage ;;
+  artifacts) artifacts ;;
+  config) config ;;
+  images) images ;;
+  network) shift; network "$@" ;;
+  -h|--help|help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown step: $1 (try --help)" ;;
+esac

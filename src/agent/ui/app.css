@@ -147,6 +147,15 @@ body.no-sidebar #sidebar { margin-left: -256px; }
   border: 0; border-radius: 8px; background: transparent; color: var(--text-2);
 }
 .icon-button:hover { background: var(--hover); color: var(--text); }
+/* Window controls of the popped-out window, like Stillo's title buttons: round, quiet, 24 px, Adwaita glyphs. */
+.titlebutton {
+  display: grid; place-items: center; width: 24px; height: 24px; flex: none; padding: 0; margin: 0 1px;
+  border: 0; border-radius: 50%; background: transparent; color: var(--text);
+}
+.titlebutton[hidden] { display: none; }
+.titlebutton:hover { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.titlebutton:active { background: color-mix(in srgb, var(--text) 18%, transparent); }
+#win-minimize:not([hidden]) { margin-left: 8px; }
 .icon-button.on { background: var(--accent-soft); color: var(--accent); }
 .dot { position: absolute; right: 5px; top: 5px; width: 6px; height: 6px; border-radius: 50%; display: none; }
 .dot.running { display: block; background: var(--accent); }

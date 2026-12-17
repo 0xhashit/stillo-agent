@@ -19,6 +19,12 @@ executable('stillo-agent',
                  dependency('gio-unix-2.0'), dependency('wayland-client')],
   c_args: ['-DSTILLO_LIBEXEC="' + agent_libexec + '"', '-D_GNU_SOURCE'],
   install: true)
+# The agent's own computer (FlintVM): a bounded launcher, a setup command that fixes what `flint doctor` reports,
+# the slice that caps it, the storage mount (enabled only by the setup command) and the polkit action for that step.
+install_data('flint/stillo-flint', 'flint/stillo-flint-setup', install_dir: get_option('bindir'), install_mode: 'rwxr-xr-x')
+install_data('flint/stillo-flint.slice', install_dir: get_option('prefix') / 'lib/systemd/user')
+install_data('flint/srv-stillo-flint.mount', install_dir: get_option('prefix') / 'lib/systemd/system')
+install_data('flint/org.stillo.agent.flint.policy', install_dir: get_option('datadir') / 'polkit-1/actions')
 install_data('stillo-agent-vosk', install_dir: get_option('libexecdir') / 'stillo', install_mode: 'rwxr-xr-x')
 install_data('org.stillo.agent.gschema.xml', install_dir: get_option('datadir') / 'glib-2.0' / 'schemas')
 install_data('org.stillo.Agent.desktop', install_dir: get_option('datadir') / 'applications')

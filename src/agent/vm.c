@@ -31,7 +31,17 @@ char *vm_flint_path(void) {
     char *configured = s ? g_settings_get_string(s, "flint-binary") : NULL;
     if (configured && *configured && g_file_test(configured, G_FILE_TEST_IS_EXECUTABLE)) return configured;
     g_free(configured);
+    /* Once stillo-flint-setup has run, go through stillo-flint: it runs flint in a delegated, capped cgroup with
+     * the bounded storage and the verified Firecracker pins, which flint doctor and flint desktop require. */
+    char *env = g_build_filename(g_get_user_config_dir(), "stillo", "flint.env", NULL);
+    gboolean set_up = g_file_test(env, G_FILE_TEST_IS_REGULAR);
+    g_free(env);
     char *found = g_find_program_in_path("flint");
+    char *bounded = set_up && found ? g_find_program_in_path("stillo-flint") : NULL;
+    if (bounded) {
+        g_free(found);
+        return bounded;
+    }
     if (found) return found;
     char *local = g_build_filename(g_get_home_dir(), ".local", "bin", "flint", NULL);
     if (g_file_test(local, G_FILE_TEST_IS_EXECUTABLE)) return local;
@@ -106,7 +116,9 @@ static void desktop_exited(GObject *source, GAsyncResult *result, gpointer data)
         g_object_unref(proc);
         return;
     }
-    g_clear_object(&desktop);
+    /* `desktop` held the only reference: drop it once, at the end (g_clear_object here unref'd it twice and
+     * crashed the agent whenever the VM stopped). */
+    desktop = NULL;
     g_clear_pointer(&control_socket, g_free);
     g_clear_pointer(&viewer_json, g_free);
     if (g_strcmp0(state, "starting") == 0) {

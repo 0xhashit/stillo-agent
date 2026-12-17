@@ -1,0 +1,16 @@
+# Bounded, disk-backed storage for the Stillo Agent's FlintVM computer: a fixed-size ext4 image file, so VM disks
+# and caches can never fill the system disk. Created and enabled by `stillo-flint-setup` (sudo step); the package
+# installs this unit but does not enable it.
+[Unit]
+Description=Stillo Agent FlintVM storage
+ConditionPathExists=/var/lib/stillo/flint-storage.img
+After=local-fs-pre.target
+
+[Mount]
+What=/var/lib/stillo/flint-storage.img
+Where=/srv/stillo/flint
+Type=ext4
+Options=loop,nodev,nosuid
+
+[Install]
+WantedBy=local-fs.target

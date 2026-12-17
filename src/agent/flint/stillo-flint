@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# stillo-flint: run FlintVM's `flint` inside a bounded, delegated cgroup.
+#
+# flint doctor wants every FlintVM process below a delegated cgroup v2 parent (FLINT_CGROUP_PARENT) with finite
+# memory.max, cpu.max and pids.max and memory.swap.max=0. This wrapper starts each `flint` command as a transient
+# systemd user service in stillo-flint.slice (which caps all of them together), delegates cpu/memory/pids to it and
+# runs flint in its "manager" subgroup, so flint can create its own workload cgroups next to it.
+#
+# Settings come from ~/.config/stillo/flint.env, written by stillo-flint-setup: FLINT_HOME, the Firecracker and
+# kernel SHA-256 pins, and the optional STILLO_FLINT_MEMORY / _CPUS / _TASKS budgets.
+# Usage: stillo-flint [flint arguments...]   (for example: stillo-flint doctor --backend firecracker)
+set -euo pipefail
+
+if [[ ${1:-} == --inside ]]; then
+  shift
+  current=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)
+  if [[ $current != */stillo-flint-*.service/manager ]]; then
+    echo 'stillo-flint: --inside is only for the stillo-flint service.' >&2
+    exit 1
+  fi
+  export FLINT_CGROUP_PARENT="/sys/fs/cgroup${current%/manager}"
+  # systemd delegated the controllers to the service; enable them for flint's own children.
+  printf '+cpu +memory +pids\n' > "$FLINT_CGROUP_PARENT/cgroup.subtree_control"
+  exec "${STILLO_FLINT_BINARY:-flint}" "$@"
+fi
+
+if [[ $EUID == 0 ]]; then
+  echo 'stillo-flint: run this as your normal user, not with sudo.' >&2
+  exit 1
+fi
+
+config=${XDG_CONFIG_HOME:-$HOME/.config}/stillo/flint.env
+if [[ -r $config ]]; then
+  # Only plain KEY=value lines with FLINT_ or STILLO_FLINT_ keys; the file is data, never run as a script.
+  while IFS='=' read -r key value; do
+    [[ $key =~ ^(FLINT|STILLO_FLINT)_[A-Z0-9_]+$ ]] || continue
+    export "$key=$value"
+  done < "$config"
+fi
+
+flint=${STILLO_FLINT_BINARY:-$(command -v flint || true)}
+if [[ -z $flint ]]; then
+  echo 'stillo-flint: FlintVM (the flint program) is not installed.' >&2
+  exit 127
+fi
+memory=${STILLO_FLINT_MEMORY:-5G}
+cpus=${STILLO_FLINT_CPUS:-2}
+tasks=${STILLO_FLINT_TASKS:-768}
+
+settings=(--setenv="STILLO_FLINT_BINARY=$flint" --setenv="PATH=$PATH")
+for key in ${!FLINT_@}; do
+  [[ $key == FLINT_CGROUP_PARENT ]] && continue
+  settings+=(--setenv="$key=${!key}")
+done
+# A desktop session's display variables, for flint's local viewers.
+for key in DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR; do
+  [[ -n ${!key:-} ]] && settings+=(--setenv="$key=${!key}")
+done
+
+unit="stillo-flint-${1:-flint}-$$"
+unit=${unit//[^a-zA-Z0-9_-]/_}
+# systemd-run --wait keeps the service running when it is itself interrupted, so stop the service ourselves:
+# flint shuts down its VMs on SIGTERM.
+stop() { systemctl --user stop "$unit.service" 2>/dev/null || true; }
+trap 'stop; exit 143' TERM
+trap 'stop; exit 130' INT
+trap 'stop; exit 129' HUP
+systemd-run --user --wait --pipe --collect --quiet --unit="$unit" --slice=stillo-flint.slice \
+  --property='Delegate=cpu memory pids' --property=DelegateSubgroup=manager \
+  --property="MemoryMax=$memory" --property=MemorySwapMax=0 \
+  --property="CPUQuota=$((cpus * 100))%" --property="TasksMax=$tasks" \
+  --working-directory="$PWD" "${settings[@]}" \
+  /bin/bash "$(readlink -f -- "${BASH_SOURCE[0]}")" --inside "$@" <&0 &
+child=$!
+status=0
+wait "$child" || status=$?
+# wait returns early when a trapped signal arrives; the trap has already stopped the service then.
+exit "$status"
